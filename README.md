@@ -20,34 +20,60 @@ OpenXR and OpenGL ES.
 Export only assets you are entitled to use. No Fortnite game files or proprietary
 asset bundles are included in this repository.
 
-1. Import your character into Blender and keep its armature, deform bones and
+1. Import the character into Blender and keep its armature, deform bones and
    animation actions.
 2. Select the character mesh and its armature when exporting.
 3. Choose **glTF 2.0**, format **GLB** (binary).
 4. Enable **Skinning** and export the armature animations/actions. Keep actions
    as separate glTF animation clips instead of merging them into one clip.
-5. Keep the base-colour textures embedded in the GLB. Do not enable Draco
-   compression for this first importer version.
-6. Name the preferred file `skin.glb` and copy it into the app's `models`
-   folder on the headset.
+5. Keep base-colour textures embedded in the GLB where possible. Do not enable
+   Draco compression for this importer version.
+6. On the Quest, launch the app and choose **Modellordner auf der Quest auswählen**.
+   Select the folder containing one character export. The app copies supported
+   glTF/GLB, BIN and image files to its app-specific storage while preserving
+   subfolders and relative texture paths.
+7. Restart the app when the import prompt appears. A file named `skin.glb` is
+   preferred; otherwise the first supported GLB, then glTF, is selected.
 
-The app reads the first supported `.glb` or `.gltf` file from:
+You no longer need ADB or a manually created Android/data folder. The app's
+private model directory is still:
 
 ```
 /sdcard/Android/data/dev.nonunity.mrenv/files/models/
 ```
 
-A file named `skin.glb` is preferred. For example, copy a file with ADB:
+The importer scans subfolders as well, so external glTF buffers and textures
+remain beside their original model-relative paths.
 
-```bash
-adb push skin.glb /sdcard/Android/data/dev.nonunity.mrenv/files/models/skin.glb
-```
+## Connect a skin to a local AI
 
-Restart the app after copying a model. The importer supports triangle meshes,
-base-colour textures, material base-colour factors, skin joints/weights, inverse
-bind matrices, and glTF translation/rotation/scale animation channels.
+The Quest app can send text chat requests to an AI server running on another
+device on the same network. The client uses the OpenAI-compatible
+`/v1/chat/completions` API, which is supported by local inference servers such
+as LM Studio.
 
-### Animation behaviour
+1. Start the local model server on the PC or server and enable LAN access.
+2. In the Quest app startup menu, choose **Lokale KI konfigurieren / Skin-Chat**.
+3. Enter the server's LAN address (for example
+   `http://192.168.2.50:1234` for an LM Studio server), the model ID, and an
+   optional bearer token.
+4. Set a character name and personality prompt. These profile values are stored
+   for the currently selected model folder, so different skin folders can have
+   different personalities.
+5. Save and send a message in the headset chat dialog.
+
+The AI runs on the external device; the Quest only sends chat text and receives
+the reply. Camera passthrough and hand-tracking positions are not sent to the
+AI. Use a trusted private LAN for HTTP connections; public hosts require HTTPS.
+The optional bearer token is stored in the app's private preferences and is not
+encrypted. Do not use a high-value password or expose an unauthenticated local
+model endpoint directly to the internet.
+
+This first AI connection is text-chat based. It does not yet drive the skin's
+animations, voice, gestures or movement from the AI, and the chat panel is
+currently available from the app startup menu.
+
+## Animation behaviour
 
 Animation names exported from Blender are retained. The app searches for a clip
 whose name contains `idle` or `stand` and plays it in a loop by default. If no
@@ -72,7 +98,8 @@ full character. The model is placed on the virtual floor in front of the user.
   systems and proprietary Fortnite runtime features are not implemented.
 - Walk/run clip selection is present in the model controller, but character
   locomotion and hand-driven character movement are not yet connected.
-- A file-picker UI is not included; use the app-specific models folder.
+- The Quest folder picker imports GLB/glTF files and their supported external buffers/textures into app-specific storage; restart after importing.
+- The local AI link currently provides a text chat panel; in-world speech, AI-driven animation and gestures are future work.
 - Room-mesh occlusion, spatial anchors and a full scene editor are still future
   work.
 
