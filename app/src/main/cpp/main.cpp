@@ -434,62 +434,72 @@ private:
         return true;
     }
 
+    void CollectModelFiles(const std::string& directoryPath, int depth,
+                           std::vector<std::string>* candidates) {
+        if (depth > 10 || !candidates) return;
+        DIR* directory = opendir(directoryPath.c_str());
+        if (!directory) return;
+        while (dirent* entry = readdir(directory)) {
+            const std::string name = entry->d_name;
+            if (name == "." || name == "..") continue;
+            const std::string path = directoryPath + "/" + name;
+            struct stat info{};
+            if (stat(path.c_str(), &info) != 0) continue;
+            if (S_ISDIR(info.st_mode)) {
+                CollectModelFiles(path, depth + 1, candidates);
+                continue;
+            }
+            if (!S_ISREG(info.st_mode)) continue;
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const bool glb = lower.size() > 4 && lower.substr(lower.size() - 4) == ".glb";
+            const bool gltf = lower.size() > 5 && lower.substr(lower.size() - 5) == ".gltf";
+            if (glb || gltf) candidates->push_back(path);
+        }
+        closedir(directory);
+    }
+
     void LoadFirstModel() {
-        const char* externalPath=app_ && app_->activity ? app_->activity->externalDataPath : nullptr;
+        const char* externalPath = app_ && app_->activity ? app_->activity->externalDataPath : nullptr;
         if (!externalPath || !externalPath[0]) {
             LOGI("No app external-data path; starting with the built-in test cube");
             return;
         }
-        const std::string modelDirectory=std::string(externalPath)+"/models";
-        mkdir(modelDirectory.c_str(),0775);
+        const std::string modelDirectory = std::string(externalPath) + "/models";
+        mkdir(modelDirectory.c_str(), 0775);
 
-        DIR* directory=opendir(modelDirectory.c_str());
-        if (!directory) {
-            LOGI("Model folder not present yet: %s",modelDirectory.c_str());
-            return;
-        }
         std::vector<std::string> candidates;
-        while (dirent* entry=readdir(directory)) {
-            const std::string name=entry->d_name;
-            if (name=="." || name=="..") continue;
-            const std::string lower=[&]() {
-                std::string value=name;
-                std::transform(value.begin(),value.end(),value.begin(),
-                    [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
-                return value;
-            }();
-            const bool glb=lower.size()>4 && lower.substr(lower.size()-4)==".glb";
-            const bool gltf=lower.size()>5 && lower.substr(lower.size()-5)==".gltf";
-            if (glb || gltf) candidates.push_back(name);
-        }
-        closedir(directory);
-        std::sort(candidates.begin(),candidates.end(),[](const std::string& a,const std::string& b) {
-            const auto lower=[](std::string value) {
-                std::transform(value.begin(),value.end(),value.begin(),
-                    [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
-                return value;
-            };
-            const std::string la=lower(a),lb=lower(b);
-            if (la=="skin.glb") return true;
-            if (lb=="skin.glb") return false;
-            const bool aglb=la.size()>=4 && la.substr(la.size()-4)==".glb";
-            const bool bglb=lb.size()>=4 && lb.substr(lb.size()-4)==".glb";
-            if (aglb!=bglb) return aglb;
-            return la<lb;
+        CollectModelFiles(modelDirectory, 0, &candidates);
+        const auto lower = [](std::string value) {
+            std::transform(value.begin(), value.end(), value.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return value;
+        };
+        const auto priority = [&](const std::string& path) {
+            const size_t slash = path.find_last_of('/');
+            const std::string filename = lower(slash == std::string::npos ? path : path.substr(slash + 1));
+            if (filename == "skin.glb") return 0;
+            return filename.size() >= 4 && filename.substr(filename.size() - 4) == ".glb" ? 1 : 2;
+        };
+        std::sort(candidates.begin(), candidates.end(), [&](const std::string& a, const std::string& b) {
+            const int pa = priority(a), pb = priority(b);
+            if (pa != pb) return pa < pb;
+            return lower(a) < lower(b);
         });
 
         if (candidates.empty()) {
-            LOGI("No .glb/.gltf model found. Copy a Blender export to %s",modelDirectory.c_str());
+            LOGI("No .glb/.gltf model found. Choose a model folder from the Quest startup menu (%s)",
+                modelDirectory.c_str());
             return;
         }
-        for (const auto& file:candidates) {
-            const std::string path=modelDirectory+"/"+file;
+        for (const auto& path : candidates) {
             if (model_.Load(path)) {
                 model_.SetMovementSpeed(0.0f);
-                LOGI("Loaded Blender-exported model: %s",path.c_str());
+                LOGI("Loaded Blender-exported model: %s", path.c_str());
                 return;
             }
-            LOGE("Could not load model candidate: %s",path.c_str());
+            LOGE("Could not load model candidate: %s", path.c_str());
         }
     }
 

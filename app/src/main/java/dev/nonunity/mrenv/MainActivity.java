@@ -1,0 +1,604 @@
+package dev.nonunity.mrenv;
+
+import android.app.AlertDialog;
+import android.app.NativeActivity;
+import android.app.ProgressDialog;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.DocumentsContract;
+import android.text.InputType;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.URI;
+import java.net.URL;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Locale;
+
+public final class MainActivity extends NativeActivity {
+    private static final String PREFS = "mrenv_settings";
+    private static final int REQUEST_MODEL_TREE = 4107;
+    private static final long MAX_IMPORT_BYTES = 512L * 1024L * 1024L;
+    private static final int MAX_IMPORT_FILES = 2048;
+    private static final int MAX_IMPORT_DEPTH = 10;
+    private static final String DEFAULT_PERSONA =
+        "Du bist der Charakter, dessen 3D-Skin in dieser Mixed-Reality-Szene angezeigt wird. " +
+        "Bleibe freundlich, antworte auf Deutsch und in deiner Rolle. " +
+        "Behaupte nicht, Dinge in der realen Umgebung sehen zu können.";
+
+    private final ArrayList<JSONObject> chatHistory = new ArrayList<>();
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().getDecorView().postDelayed(this::showStartupMenu, 900);
+    }
+
+    private void showStartupMenu() {
+        SharedPreferences p = prefs();
+        String folder = p.getString("model_folder_name", "Noch kein Ordner ausgewählt");
+        String endpoint = p.getString("ai_endpoint", "");
+        String aiStatus = endpoint.isEmpty() ? "Nicht verbunden" : endpoint;
+        String message = "Modellordner: " + folder + "\nLokale KI: " + aiStatus +
+            "\n\nWähle eine Aktion. Für jede Skin kannst du einen eigenen Ordner und ein eigenes Charakterprofil verwenden.";
+        String[] actions = {
+            "MR starten",
+            "Modellordner auf der Quest auswählen",
+            "Lokale KI konfigurieren / Skin-Chat"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("NonUnity 3D MR")
+            .setMessage(message)
+            .setItems(actions, (dialog, which) -> {
+                if (which == 0) {
+                    dialog.dismiss();
+                } else if (which == 1) {
+                    pickModelFolder();
+                } else {
+                    showAiSettingsDialog();
+                }
+            })
+            .setOnCancelListener(dialog -> dialog.dismiss())
+            .show();
+    }
+
+    private void pickModelFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQUEST_MODEL_TREE);
+        } catch (Exception e) {
+            showMessage("Ordnerauswahl nicht verfügbar", e.getMessage());
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_MODEL_TREE) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            showStartupMenu();
+            return;
+        }
+
+        Uri treeUri = data.getData();
+        try {
+            int flags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (flags == 0) flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            getContentResolver().takePersistableUriPermission(treeUri, flags);
+        } catch (Exception e) {
+            showMessage("Ordnerzugriff fehlgeschlagen",
+                "Die dauerhafte Leseberechtigung konnte nicht gespeichert werden: " + e.getMessage());
+            return;
+        }
+
+        String folderName;
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            int separator = docId.lastIndexOf('/');
+            folderName = separator >= 0 ? docId.substring(separator + 1) : docId;
+            if (folderName.isEmpty()) folderName = "Quest-Modellordner";
+        } catch (Exception e) {
+            folderName = "Quest-Modellordner";
+        }
+        importFolderAsync(treeUri, folderName);
+    }
+
+    private static final class ImportStats {
+        long bytes;
+        int files;
+        int models;
+    }
+
+    private void importFolderAsync(Uri treeUri, String folderName) {
+        ProgressDialog progress = new ProgressDialog(this);
+        progress.setMessage("Modellordner wird in den App-Speicher kopiert …");
+        progress.setIndeterminate(true);
+        progress.setCancelable(false);
+        progress.show();
+
+        new Thread(() -> {
+            try {
+                ImportStats stats = copySelectedTree(treeUri);
+                runOnUiThread(() -> {
+                    progress.dismiss();
+                    prefs().edit()
+                        .putString("model_tree_uri", treeUri.toString())
+                        .putString("model_folder_name", folderName)
+                        .putInt("model_import_count", stats.models)
+                        .apply();
+
+                    new AlertDialog.Builder(this)
+                        .setTitle("Modellordner importiert")
+                        .setMessage(stats.models + " Modell-Datei(en) und " + stats.files +
+                            " unterstützte Datei(en) wurden kopiert (" +
+                            String.format(Locale.US, "%.1f MB", stats.bytes / 1048576.0) +
+                            "). Starte die MR-App neu, damit das neue Modell geladen wird.")
+                        .setPositiveButton("Jetzt neu starten", (d, w) -> recreate())
+                        .setNegativeButton("Später", (d, w) -> showStartupMenu())
+                        .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    progress.dismiss();
+                    showMessage("Import fehlgeschlagen", e.getMessage());
+                });
+            }
+        }, "model-folder-import").start();
+    }
+
+    private ImportStats copySelectedTree(Uri treeUri) throws IOException {
+        File base = getExternalFilesDir(null);
+        if (base == null) throw new IOException("Der App-Speicher ist nicht verfügbar.");
+
+        File target = new File(base, "models");
+        File staging = new File(base, "models_import_tmp");
+        deleteRecursively(staging);
+        if (!staging.mkdirs() && !staging.isDirectory()) {
+            throw new IOException("Temporärer Importordner konnte nicht angelegt werden.");
+        }
+
+        ImportStats stats = new ImportStats();
+        String rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
+        try {
+            copyDocumentChildren(treeUri, rootDocumentId, staging, 0, stats);
+        } catch (Exception e) {
+            deleteRecursively(staging);
+            if (e instanceof IOException) throw (IOException)e;
+            throw new IOException("Der ausgewählte Ordner konnte nicht gelesen werden.", e);
+        }
+
+        if (stats.models == 0) {
+            deleteRecursively(staging);
+            throw new IOException("Im Ordner wurde keine .glb- oder .gltf-Datei gefunden.");
+        }
+
+        deleteRecursively(target);
+        if (!staging.renameTo(target)) {
+            if (!target.mkdirs() && !target.isDirectory()) {
+                deleteRecursively(staging);
+                throw new IOException("Der Modellordner im App-Speicher konnte nicht angelegt werden.");
+            }
+            copyLocalDirectory(staging, target);
+            deleteRecursively(staging);
+        }
+        return stats;
+    }
+
+    private void copyDocumentChildren(Uri treeUri, String documentId, File targetDir,
+                                      int depth, ImportStats stats) throws IOException {
+        if (depth > MAX_IMPORT_DEPTH) throw new IOException("Der Ordner ist zu tief verschachtelt.");
+
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId);
+        String[] columns = {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        ContentResolver resolver = getContentResolver();
+        try (Cursor cursor = resolver.query(childrenUri, columns, null, null, null)) {
+            if (cursor == null) throw new IOException("Der Ordnerinhalt konnte nicht gelesen werden.");
+            while (cursor.moveToNext()) {
+                String childId = cursor.getString(0);
+                String name = cursor.getString(1);
+                String mime = cursor.getString(2);
+                if (name == null || name.isEmpty() || name.equals(".") || name.equals("..") ||
+                    name.contains("/") || name.contains("\\")) continue;
+
+                File destination = new File(targetDir, name);
+                String parentPath = targetDir.getCanonicalPath() + File.separator;
+                if (!destination.getCanonicalPath().startsWith(parentPath)) continue;
+
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (depth >= MAX_IMPORT_DEPTH) throw new IOException("Der Ordner ist zu tief verschachtelt.");
+                    if (!destination.mkdirs() && !destination.isDirectory()) {
+                        throw new IOException("Unterordner konnte nicht angelegt werden: " + name);
+                    }
+                    copyDocumentChildren(treeUri, childId, destination, depth + 1, stats);
+                } else if (isSupportedAsset(name)) {
+                    if (stats.files >= MAX_IMPORT_FILES) {
+                        throw new IOException("Zu viele Dateien im ausgewählten Ordner.");
+                    }
+                    Uri sourceUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
+                    copyDocumentFile(resolver, sourceUri, destination, name, stats);
+                }
+            }
+        }
+    }
+
+    private static boolean isSupportedAsset(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        return lower.endsWith(".glb") || lower.endsWith(".gltf") ||
+            lower.endsWith(".bin") || lower.endsWith(".png") ||
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") || lower.endsWith(".bmp") ||
+            lower.endsWith(".ktx2");
+    }
+
+    private void copyDocumentFile(ContentResolver resolver, Uri source, File destination,
+                                  String name, ImportStats stats) throws IOException {
+        long copied = 0;
+        try (InputStream input = resolver.openInputStream(source)) {
+            if (input == null) throw new IOException("Datei konnte nicht geöffnet werden: " + name);
+            try (OutputStream output = new FileOutputStream(destination)) {
+                byte[] buffer = new byte[32768];
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    copied += read;
+                    if (stats.bytes + copied > MAX_IMPORT_BYTES) {
+                        throw new IOException("Der Import überschreitet das Limit von 512 MB.");
+                    }
+                    output.write(buffer, 0, read);
+                }
+            }
+        } catch (SecurityException e) {
+            throw new IOException("Keine Leseberechtigung für " + name, e);
+        }
+        stats.bytes += copied;
+        stats.files++;
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".glb") || lower.endsWith(".gltf")) stats.models++;
+    }
+
+    private static void deleteRecursively(File file) throws IOException {
+        if (!file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        if (!file.delete()) throw new IOException("Datei konnte nicht gelöscht werden: " + file.getName());
+    }
+
+    private static void copyLocalDirectory(File source, File destination) throws IOException {
+        File[] children = source.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            File target = new File(destination, child.getName());
+            if (child.isDirectory()) {
+                if (!target.mkdirs() && !target.isDirectory()) {
+                    throw new IOException("Ordner konnte nicht kopiert werden: " + child.getName());
+                }
+                copyLocalDirectory(child, target);
+            } else {
+                try (InputStream input = new java.io.FileInputStream(child);
+                     OutputStream output = new FileOutputStream(target)) {
+                    byte[] buffer = new byte[32768];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                }
+            }
+        }
+    }
+
+    private String profilePrefix() {
+        String selectedTree = prefs().getString("model_tree_uri", "");
+        return "skin_" + Integer.toHexString(selectedTree.hashCode()) + "_";
+    }
+
+    private String profileValue(String key, String fallback) {
+        return prefs().getString(profilePrefix() + key, fallback);
+    }
+
+    private void showAiSettingsDialog() {
+        SharedPreferences p = prefs();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+
+        EditText character = addField(form, "Skin-/Charaktername",
+            "Name der Figur", profileValue("name", p.getString("model_folder_name", "Dein Charakter")),
+            InputType.TYPE_CLASS_TEXT, 1);
+        EditText endpoint = addField(form, "Lokale Server-Adresse",
+            "z. B. http://192.168.2.50:1234", p.getString("ai_endpoint", ""),
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 1);
+        EditText model = addField(form, "KI-Modell-ID",
+            "z. B. qwen3-vl-2b-instruct", profileValue("model", "qwen3-vl-2b-instruct"),
+            InputType.TYPE_CLASS_TEXT, 1);
+        EditText token = addField(form, "Bearer-Token (optional)",
+            "Nur falls dein lokaler Server einen Token verlangt",
+            p.getString("ai_token", ""),
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 1);
+        EditText persona = addField(form, "Persönlichkeit / Systemprompt",
+            "Wie soll sich diese Skin verhalten?",
+            profileValue("persona", DEFAULT_PERSONA),
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 5);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Lokale KI mit dieser Skin verbinden")
+            .setView(scroll)
+            .setPositiveButton("Speichern und chatten", null)
+            .setNegativeButton("Abbrechen", (d, w) -> showStartupMenu())
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String endpointValue = endpoint.getText().toString().trim();
+            String modelValue = model.getText().toString().trim();
+            if (endpointValue.isEmpty() || modelValue.isEmpty()) {
+                showMessage("Einstellungen fehlen", "Bitte Server-Adresse und KI-Modell-ID eintragen.");
+                return;
+            }
+            try {
+                normalizeChatUrl(endpointValue);
+            } catch (Exception e) {
+                showMessage("Server-Adresse ungültig", e.getMessage());
+                return;
+            }
+
+            prefs().edit()
+                .putString("ai_endpoint", endpointValue)
+                .putString("ai_token", token.getText().toString().trim())
+                .putString(profilePrefix() + "name", character.getText().toString().trim())
+                .putString(profilePrefix() + "model", modelValue)
+                .putString(profilePrefix() + "persona", persona.getText().toString().trim())
+                .apply();
+            chatHistory.clear();
+            dialog.dismiss();
+            showAiChatDialog();
+        }));
+        dialog.show();
+    }
+
+    private EditText addField(LinearLayout parent, String label, String hint, String value,
+                              int inputType, int minLines) {
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextSize(14);
+        parent.addView(title, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setText(value);
+        input.setInputType(inputType);
+        input.setMinLines(minLines);
+        input.setMaxLines(Math.max(minLines, 6));
+        input.setSingleLine(minLines == 1);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = 12;
+        parent.addView(input, params);
+        return input;
+    }
+
+    private void showAiChatDialog() {
+        String name = profileValue("name", prefs().getString("model_folder_name", "Skin"));
+        String endpoint = prefs().getString("ai_endpoint", "");
+        if (endpoint.isEmpty()) {
+            showMessage("KI nicht eingerichtet", "Trage zuerst die lokale Server-Adresse ein.");
+            return;
+        }
+
+        EditText message = new EditText(this);
+        message.setHint("Schreibe deiner Skin eine Nachricht …");
+        message.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        message.setMinLines(2);
+        message.setMaxLines(5);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Chat mit " + name)
+            .setMessage("Die Nachricht wird an deinen eingestellten lokalen KI-Server gesendet.")
+            .setView(message)
+            .setPositiveButton("Senden", null)
+            .setNegativeButton("Schließen", (d, w) -> showStartupMenu())
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String prompt = message.getText().toString().trim();
+            if (prompt.isEmpty()) return;
+            dialog.dismiss();
+            sendAiMessage(prompt);
+        }));
+        dialog.show();
+    }
+
+    private void sendAiMessage(String prompt) {
+        try {
+            if (chatHistory.isEmpty()) {
+                String name = profileValue("name", prefs().getString("model_folder_name", "Skin"));
+                String persona = profileValue("persona", DEFAULT_PERSONA);
+                chatHistory.add(new JSONObject()
+                    .put("role", "system")
+                    .put("content", "Du spielst die Figur '" + name + "' in einer Mixed-Reality-Umgebung. " + persona));
+            }
+            chatHistory.add(new JSONObject().put("role", "user").put("content", prompt));
+            while (chatHistory.size() > 17) chatHistory.remove(1);
+        } catch (JSONException e) {
+            showMessage("Chat konnte nicht vorbereitet werden", e.getMessage());
+            return;
+        }
+
+        ArrayList<JSONObject> requestMessages = new ArrayList<>(chatHistory);
+        ProgressDialog progress = new ProgressDialog(this);
+        progress.setMessage("Die lokale KI antwortet …");
+        progress.setIndeterminate(true);
+        progress.setCancelable(false);
+        progress.show();
+
+        new Thread(() -> {
+            try {
+                String answer = requestChatCompletion(requestMessages);
+                runOnUiThread(() -> {
+                    progress.dismiss();
+                    try {
+                        chatHistory.add(new JSONObject().put("role", "assistant").put("content", answer));
+                    } catch (JSONException ignored) { }
+                    String name = profileValue("name", "Skin");
+                    new AlertDialog.Builder(this)
+                        .setTitle(name + " antwortet")
+                        .setMessage(answer)
+                        .setPositiveButton("Weiter chatten", (d, w) -> showAiChatDialog())
+                        .setNegativeButton("Schließen", (d, w) -> showStartupMenu())
+                        .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    progress.dismiss();
+                    showMessage("KI-Verbindung fehlgeschlagen", e.getMessage());
+                });
+            }
+        }, "local-ai-chat").start();
+    }
+
+    private String requestChatCompletion(ArrayList<JSONObject> history) throws Exception {
+        String endpoint = normalizeChatUrl(prefs().getString("ai_endpoint", ""));
+        String model = profileValue("model", "qwen3-vl-2b-instruct");
+        String token = prefs().getString("ai_token", "");
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(endpoint);
+            connection = (HttpURLConnection)url.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(60000);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setRequestProperty("Accept", "application/json");
+            if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+
+            JSONObject body = new JSONObject();
+            body.put("model", model);
+            JSONArray messages = new JSONArray();
+            for (JSONObject entry : history) messages.put(entry);
+            body.put("messages", messages);
+            body.put("temperature", 0.7);
+            body.put("max_tokens", 180);
+
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(payload);
+            }
+
+            int status = connection.getResponseCode();
+            InputStream responseStream = status >= 200 && status < 300
+                ? connection.getInputStream() : connection.getErrorStream();
+            String responseText = readResponse(responseStream);
+            if (status < 200 || status >= 300) throw new IOException("HTTP " + status + ": " + responseText);
+
+            JSONObject response = new JSONObject(responseText);
+            JSONArray choices = response.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) {
+                throw new IOException("Der Server hat keine Chat-Antwort geliefert: " + responseText);
+            }
+            JSONObject message = choices.getJSONObject(0).optJSONObject("message");
+            String content = message == null ? "" : message.optString("content", "");
+            if (content.trim().isEmpty()) throw new IOException("Die KI-Antwort war leer.");
+            return content.trim();
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private static String readResponse(InputStream stream) throws IOException {
+        if (stream == null) return "";
+        StringBuilder builder = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            char[] buffer = new char[4096];
+            int count;
+            while ((count = reader.read(buffer)) != -1) {
+                builder.append(buffer, 0, count);
+                if (builder.length() > 1024 * 1024) {
+                    throw new IOException("Antwort vom KI-Server ist größer als 1 MB.");
+                }
+            }
+        }
+        return builder.toString();
+    }
+
+    private static String normalizeChatUrl(String endpoint) throws Exception {
+        String value = endpoint == null ? "" : endpoint.trim().replaceAll("/+$", "");
+        URI uri = new URI(value);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (host == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null ||
+            uri.getRawFragment() != null ||
+            (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("Nutze eine gültige http://- oder https://-Adresse ohne Zugangsdaten, Query oder Fragment in der URL.");
+        }
+        if ("http".equalsIgnoreCase(scheme) && !isPrivateHost(host)) {
+            throw new IllegalArgumentException("Unverschlüsseltes HTTP ist nur für lokale Adressen erlaubt. Für andere Hosts bitte HTTPS verwenden.");
+        }
+
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        if (path.endsWith("/v1/chat/completions")) return value;
+        if (path.endsWith("/v1")) return value + "/chat/completions";
+        return value + "/v1/chat/completions";
+    }
+
+    private static boolean isPrivateHost(String host) {
+        String value = host.toLowerCase(Locale.US);
+        if (value.equals("localhost") || value.endsWith(".local") || value.endsWith(".lan")) return true;
+        String[] parts = value.split("\\.");
+        if (parts.length != 4) return false;
+        try {
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            int c = Integer.parseInt(parts[2]);
+            int d = Integer.parseInt(parts[3]);
+            if (a < 0 || a > 255 || b < 0 || b > 255 ||
+                c < 0 || c > 255 || d < 0 || d > 255) return false;
+            return a == 10 || a == 127 || (a == 192 && b == 168) ||
+                (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private void showMessage(String title, String message) {
+        new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message == null ? "Unbekannter Fehler" : message)
+            .setPositiveButton("OK", (d, w) -> showStartupMenu())
+            .show();
+    }
+}
