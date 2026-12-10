@@ -1,11 +1,15 @@
-#define XR_USE_PLATFORM_ANDROID
-#define XR_USE_GRAPHICS_API_OPENGL_ES
-#include <openxr/openxr.h>
-#include <openxr/openxr_platform.h>
+#include <jni.h>
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#ifndef EGL_OPENGL_ES3_BIT_KHR
+#define EGL_OPENGL_ES3_BIT_KHR 0x0040
+#endif
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -579,7 +583,6 @@ private:
 } // namespace
 
 void android_main(android_app* app) {
-    app_dummy();
     LOGI("Starting native OpenXR MR environment");
     Runtime runtime(app);
     if (!runtime.Init()) {
@@ -591,7 +594,7 @@ void android_main(android_app* app) {
     while (app->destroyRequested==0) {
         android_poll_source* source=nullptr;
         const int timeout=runtime.Running()?0:100;
-        while (ALooper_pollAll(timeout,nullptr,nullptr,reinterpret_cast<void**>(&source))>=0) {
+        while (ALooper_pollOnce(timeout,nullptr,nullptr,reinterpret_cast<void**>(&source))>=0) {
             if (source) source->process(app,source);
             if (app->destroyRequested!=0 || timeout==0) break;
         }
