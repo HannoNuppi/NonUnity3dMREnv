@@ -9,7 +9,8 @@ add_library(native_app_glue STATIC
 )
 target_include_directories(native_app_glue PUBLIC "${NATIVE_APP_GLUE_DIR}")
 
-add_library(mrenv SHARED main.cpp)
+add_library(mrenv SHARED main.cpp gltf_model.cpp)
+target_include_directories(mrenv PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 target_compile_features(mrenv PRIVATE cxx_std_17)
 target_compile_definitions(mrenv PRIVATE XR_USE_PLATFORM_ANDROID XR_USE_GRAPHICS_API_OPENGL_ES)
 target_link_libraries(mrenv PRIVATE

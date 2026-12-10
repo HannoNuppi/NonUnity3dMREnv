@@ -4,6 +4,7 @@
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include "gltf_model.h"
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -16,6 +17,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <dirent.h>
+#include <sys/stat.h>
 
 namespace {
 constexpr char kTag[] = "NonUnity3dMREnv";
@@ -96,8 +100,10 @@ class Runtime {
 public:
     explicit Runtime(android_app* app):app_(app){}
     bool Init() {
-        return InitEgl() && InitInstance() && InitSession() && InitSwapchains()
-            && InitRenderer();
+        if (!InitEgl() || !InitInstance() || !InitSession() ||
+            !InitSwapchains() || !InitRenderer()) return false;
+        LoadFirstModel();
+        return true;
     }
     bool Running() const { return running_; }
 
@@ -174,6 +180,7 @@ public:
 
     void Shutdown() {
         if (display_!=EGL_NO_DISPLAY) eglMakeCurrent(display_,surface_,surface_,context_);
+        model_.Destroy();
         for (auto& t:trackers_) if (t!=XR_NULL_HANDLE && destroyHand_) {
             destroyHand_(t); t=XR_NULL_HANDLE;
         }
@@ -426,6 +433,65 @@ private:
         return true;
     }
 
+    void LoadFirstModel() {
+        const char* externalPath=app_ && app_->activity ? app_->activity->externalDataPath : nullptr;
+        if (!externalPath || !externalPath[0]) {
+            LOGI("No app external-data path; starting with the built-in test cube");
+            return;
+        }
+        const std::string modelDirectory=std::string(externalPath)+"/models";
+        mkdir(modelDirectory.c_str(),0775);
+
+        DIR* directory=opendir(modelDirectory.c_str());
+        if (!directory) {
+            LOGI("Model folder not present yet: %s",modelDirectory.c_str());
+            return;
+        }
+        std::vector<std::string> candidates;
+        while (dirent* entry=readdir(directory)) {
+            const std::string name=entry->d_name;
+            if (name=="." || name=="..") continue;
+            const std::string lower=[&]() {
+                std::string value=name;
+                std::transform(value.begin(),value.end(),value.begin(),
+                    [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+                return value;
+            }();
+            const bool glb=lower.size()>4 && lower.substr(lower.size()-4)==".glb";
+            const bool gltf=lower.size()>5 && lower.substr(lower.size()-5)==".gltf";
+            if (glb || gltf) candidates.push_back(name);
+        }
+        closedir(directory);
+        std::sort(candidates.begin(),candidates.end(),[](const std::string& a,const std::string& b) {
+            const auto lower=[](std::string value) {
+                std::transform(value.begin(),value.end(),value.begin(),
+                    [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+                return value;
+            };
+            const std::string la=lower(a),lb=lower(b);
+            if (la=="skin.glb") return true;
+            if (lb=="skin.glb") return false;
+            const bool aglb=la.size()>=4 && la.substr(la.size()-4)==".glb";
+            const bool bglb=lb.size()>=4 && lb.substr(lb.size()-4)==".glb";
+            if (aglb!=bglb) return aglb;
+            return la<lb;
+        });
+
+        if (candidates.empty()) {
+            LOGI("No .glb/.gltf model found. Copy a Blender export to %s",modelDirectory.c_str());
+            return;
+        }
+        for (const auto& file:candidates) {
+            const std::string path=modelDirectory+"/"+file;
+            if (model_.Load(path)) {
+                model_.SetMovementSpeed(0.0f);
+                LOGI("Loaded Blender-exported model: %s",path.c_str());
+                return;
+            }
+            LOGE("Could not load model candidate: %s",path.c_str());
+        }
+    }
+
     template<class T> void Load(const char* name,T* fn) {
         *fn=nullptr;
         xrGetInstanceProcAddr(instance_,name,reinterpret_cast<PFN_xrVoidFunction*>(fn));
@@ -494,13 +560,18 @@ private:
         glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,vp.v.data());
         glUniform4f(colorLoc_,.12f,.78f,1.f,.48f); glDrawArrays(GL_LINES,0,gridCount_);
 
-        const float seconds=(float)time*1.0e-9f;
-        Mat4 model=Mul(Translate(0.f,1.15f,-1.35f),RotateY(seconds*.45f));
-        Mat4 mvp=Mul(vp,model);
-        glBindBuffer(GL_ARRAY_BUFFER,cubeVbo_);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
-        glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,mvp.v.data());
-        glUniform4f(colorLoc_,.08f,.72f,1.f,1.f); glDrawArrays(GL_TRIANGLES,0,36);
+        if (model_.IsLoaded()) {
+            model_.Draw(vp.v.data(),static_cast<double>(time)*1.0e-9);
+        } else {
+            const float seconds=(float)time*1.0e-9f;
+            Mat4 model=Mul(Translate(0.f,1.15f,-1.35f),RotateY(seconds*.45f));
+            Mat4 mvp=Mul(vp,model);
+            glBindBuffer(GL_ARRAY_BUFFER,cubeVbo_);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
+            glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,mvp.v.data());
+            glUniform4f(colorLoc_,.08f,.72f,1.f,1.f);
+            glDrawArrays(GL_TRIANGLES,0,36);
+        }
 
         if (!points_.empty()) {
             glBindBuffer(GL_ARRAY_BUFFER,handVbo_);
@@ -558,6 +629,7 @@ private:
     }
 
     android_app* app_{};
+    mrenv::GltfModel model_;
     EGLDisplay display_{EGL_NO_DISPLAY}; EGLConfig config_{nullptr};
     EGLSurface surface_{EGL_NO_SURFACE}; EGLContext context_{EGL_NO_CONTEXT};
     XrInstance instance_{XR_NULL_HANDLE}; XrSystemId system_{XR_NULL_SYSTEM_ID};
