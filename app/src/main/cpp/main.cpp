@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cctype>
 #include <dirent.h>
 #include <sys/stat.h>
 
