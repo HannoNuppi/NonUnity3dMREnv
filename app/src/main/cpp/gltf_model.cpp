@@ -858,7 +858,7 @@ struct GltfModel::Impl {
                 if (wrapped<0) wrapped+=duration;
                 localTime=clip.start+static_cast<float>(wrapped);
             }
-            for (const auto& channel:clip.channels) SampleChannel(channel,localTime,&pose);
+            for (const auto& channel:clip.channels) SampleChannel(channel,localTime,pose.data());
         }
 
         std::vector<Mat4> local(data->nodes_count);
