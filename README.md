@@ -175,24 +175,42 @@ glTF-Animationsclips exportiert sein.
 ### PC einrichten
 
 1. Ollama für Windows installieren und einmal starten.
-2. tools/start_voice_ai.bat öffnen. Beim ersten Start werden die Python-Umgebung,
-   die Voice-Brücke, qwen3.5:9b, Whisper small und die optionale lokale
-   Windows-Sprachausgabe eingerichtet.
-3. Python in der privaten Windows-Firewall freigeben. Die Brücke nutzt TCP 8765;
-   Ollama bleibt ausschließlich auf localhost erreichbar.
-4. Die LAN-IPv4-Adresse des PCs ermitteln, z. B. 192.168.2.50.
-5. In den Quest-KI-Einstellungen die Voice-/Whisper-Brücke auf
+2. Für die natürlichere VoxCPM2-Stimme einmalig tools/install_voxcpm2.bat
+   ausführen. Das Skript erstellt bewusst eine eigene .venv-voxcpm2, damit
+   PyTorch/VoxCPM2 die bestehende Whisper-Umgebung nicht verändert. Es
+   installiert PyTorch mit CUDA 12.8 und lädt die VoxCPM2-Modellgewichte
+   (mehrere GB) von Hugging Face herunter. Dafür wird beim Setup eine
+   Internetverbindung benötigt.
+3. tools/start_voice_ai.bat öffnen. Die normale Python-Umgebung richtet
+   die Voice-Brücke ein und lädt bei Bedarf qwen3.5:9b. Ist VoxCPM2
+   installiert, startet zusätzlich automatisch der lokale Worker auf
+   127.0.0.1:8766; ohne ihn bleibt Windows-SAPI als Fallback aktiv.
+4. Python in der privaten Windows-Firewall freigeben. Die Quest-Brücke nutzt
+   TCP 8765; der VoxCPM2-Worker ist ausschließlich an 127.0.0.1 gebunden
+   und wird nicht im LAN veröffentlicht. Ollama bleibt ebenfalls auf localhost.
+5. Die LAN-IPv4-Adresse des PCs ermitteln, z. B. 192.168.2.50.
+6. In den Quest-KI-Einstellungen die Voice-/Whisper-Brücke auf
    http://192.168.2.50:8765 setzen und als Modell-ID qwen3.5:9b verwenden.
    Für Voice-only kann das Feld "Lokale Server-Adresse" leer bleiben. Dadurch
    muss Ollamas Port 11434 nicht für die Quest geöffnet werden.
-6. Den normalen Textchat-Endpunkt nur ausfüllen, wenn du zusätzlich den
+7. Den normalen Textchat-Endpunkt nur ausfüllen, wenn du zusätzlich den
    separaten manuellen Textchat nutzen möchtest und Ollama bewusst für
    Verbindungen aus deinem privaten LAN konfiguriert hast.
 
 Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher der RTX 5060
-Ti für Qwen frei bleibt. Die Antwort wird mit einer installierten deutschen
-Windows-SAPI-Stimme lokal als WAV erzeugt und auf der Quest abgespielt. Ist
-keine passende TTS-Stimme installiert, bleibt die Textantwort weiterhin nutzbar.
+Ti für Qwen frei bleibt. Whisper läuft standardmäßig mit CPU-int8. Für die Sprachausgabe wird zunächst
+VoxCPM2 mit einer festen deutschen Voice-Design-Beschreibung verwendet; der
+Voice-Worker lädt es erst beim Sprechen in den GPU-Speicher. Da die RTX 5060 Ti
+16 GB VRAM hat und parallel auch qwen3.5:9b verwendet wird, entlädt die Brücke
+VoxCPM2 vor der Ollama-Anfrage und wartet nach der Antwort darauf, dass Ollama
+seinen Chat-Model-Speicher freigibt. Erst dann wird VoxCPM2 für die WAV-Ausgabe
+geladen. So sollen die beiden großen Modelle nicht gleichzeitig im VRAM liegen.
+Dieser sichere Speicheraustausch kann die Antwortzeit pro Runde erhöhen.
+
+Wenn VoxCPM2 nicht installiert, nicht erreichbar oder nicht ladbar ist, versucht
+die Brücke automatisch die bisherige deutsche Windows-SAPI-Stimme. Die
+Textantwort bleibt unabhängig davon verfügbar. Die Sprachausgabe wird als WAV
+an die Quest übertragen; das Modell läuft vollständig lokal auf dem PC.
 
 ### Bekannte Grenzen
 

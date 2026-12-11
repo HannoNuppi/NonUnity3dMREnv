@@ -6,3 +6,9 @@ local.properties
 .cxx/
 *.iml
 .DS_Store
+
+# Local Python virtual environments and bytecode
+**/.venv/
+**/.venv-voxcpm2/
+**/__pycache__/
+*.py[cod]
