@@ -285,6 +285,7 @@ struct GltfModel::Impl {
     size_t activeClip{static_cast<size_t>(-1)};
     size_t gestureClip{static_cast<size_t>(-1)};
     std::string activeGesture{"neutral"};
+    double gestureStartTime{std::numeric_limits<double>::quiet_NaN()};
     float movementSpeed{0.0f};
     float modelScale{1.0f};
     float centerX{0.0f},minY{0.0f},centerZ{0.0f};
@@ -785,6 +786,7 @@ struct GltfModel::Impl {
         if (normalized==activeGesture) return;
         activeGesture=normalized;
         gestureClip=static_cast<size_t>(-1);
+        gestureStartTime=std::numeric_limits<double>::quiet_NaN();
         if (normalized=="wave") gestureClip=FindClip({"wave","greet","hello"});
         else if (normalized=="point") gestureClip=FindClip({"pointing","point"});
         else if (normalized=="thumbs_up") gestureClip=FindClip({"thumbsup","thumbs_up","thumbs-up","approve","like"});
@@ -866,13 +868,21 @@ struct GltfModel::Impl {
         SelectAnimationForSpeed();
 
         std::vector<Pose> pose=restPose;
-        const size_t clipToPlay=gestureClip<clips.size()?gestureClip:activeClip;
+        const bool gestureOverride=gestureClip<clips.size();
+        double animationTime=timeSeconds;
+        if (gestureOverride) {
+            if (!std::isfinite(gestureStartTime)) gestureStartTime=timeSeconds;
+            animationTime=std::max(0.0,timeSeconds-gestureStartTime);
+        } else {
+            gestureStartTime=std::numeric_limits<double>::quiet_NaN();
+        }
+        const size_t clipToPlay=gestureOverride?gestureClip:activeClip;
         if (clipToPlay<clips.size()) {
             const AnimationClip& clip=clips[clipToPlay];
             const float duration=clip.end-clip.start;
             float localTime=clip.start;
-            if (duration>1.0e-5f && std::isfinite(timeSeconds)) {
-                double wrapped=std::fmod(std::max(0.0,timeSeconds),static_cast<double>(duration));
+            if (duration>1.0e-5f && std::isfinite(animationTime)) {
+                double wrapped=std::fmod(std::max(0.0,animationTime),static_cast<double>(duration));
                 if (wrapped<0) wrapped+=duration;
                 localTime=clip.start+static_cast<float>(wrapped);
             }
@@ -1055,6 +1065,7 @@ struct GltfModel::Impl {
         activeClip=static_cast<size_t>(-1);
         gestureClip=static_cast<size_t>(-1);
         activeGesture="neutral";
+        gestureStartTime=std::numeric_limits<double>::quiet_NaN();
         loaded=false;
         lastPoseTime=std::numeric_limits<double>::quiet_NaN();
     }
