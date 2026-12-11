@@ -49,7 +49,8 @@ public final class MainActivity extends NativeActivity {
     private static final String DEFAULT_PERSONA =
         "Du bist der Charakter, dessen 3D-Skin in dieser Mixed-Reality-Szene angezeigt wird. " +
         "Bleibe freundlich, antworte auf Deutsch und in deiner Rolle. " +
-        "Behaupte nicht, Dinge in der realen Umgebung sehen zu können.";
+        "Nutze übermittelte Kamerabilder nur dann, wenn sie vorhanden sind, und beschreibe nur, was darauf erkennbar ist. " +
+        "Behaupte nicht, die Umgebung außerhalb dieser Bilder vollständig sehen zu können.";
 
     private final ArrayList<JSONObject> chatHistory = new ArrayList<>();
     private QuestVoiceAssistant voiceAssistant;
