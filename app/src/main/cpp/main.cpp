@@ -18,6 +18,9 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <iomanip>
+#include <mutex>
+#include <sstream>
 #include <cctype>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -26,6 +29,8 @@ namespace {
 constexpr char kTag[] = "NonUnity3dMREnv";
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
+std::mutex gHandStateMutex;
+std::string gHandStateJson = "{\"hands\":[]}";
 constexpr uint32_t kEyes = 2;
 constexpr float kNear = 0.05f;
 constexpr float kFar = 50.0f;
@@ -547,20 +552,53 @@ private:
         }
     }
     void UpdateHands(XrTime time) {
-        points_.clear(); if (!locateHand_) return;
-        for (XrHandTrackerEXT t:trackers_) {
-            if (t==XR_NULL_HANDLE) continue;
-            std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT> joints{};
-            XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
-            li.baseSpace=space_; li.time=time;
-            XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
-            locations.jointCount=XR_HAND_JOINT_COUNT_EXT;
-            locations.jointLocations=joints.data();
-            XrResult r=locateHand_(t,&li,&locations);
-            if (XR_FAILED(r) || locations.isActive!=XR_TRUE) continue;
-            for (const auto& j:joints) if (j.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT) {
-                points_.insert(points_.end(),{j.pose.position.x,j.pose.position.y,j.pose.position.z});
+        points_.clear();
+        std::ostringstream state;
+        state << std::fixed << std::setprecision(3) << "{\"hands\":[";
+        bool firstHand=true;
+        if (locateHand_) {
+            const std::array<const char*,2> names{"left","right"};
+            for (size_t side=0;side<trackers_.size();++side) {
+                XrHandTrackerEXT tracker=trackers_[side];
+                if (tracker==XR_NULL_HANDLE) continue;
+                std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT> joints{};
+                XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+                li.baseSpace=space_; li.time=time;
+                XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+                locations.jointCount=XR_HAND_JOINT_COUNT_EXT;
+                locations.jointLocations=joints.data();
+                XrResult r=locateHand_(tracker,&li,&locations);
+                if (XR_FAILED(r) || locations.isActive!=XR_TRUE) continue;
+                for (const auto& joint:joints) {
+                    if (joint.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                        points_.insert(points_.end(),{joint.pose.position.x,joint.pose.position.y,joint.pose.position.z});
+                }
+                const auto& thumb=joints[XR_HAND_JOINT_THUMB_TIP_EXT];
+                const auto& index=joints[XR_HAND_JOINT_INDEX_TIP_EXT];
+                const bool valid=(thumb.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+                    (index.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT);
+                const float dx=thumb.pose.position.x-index.pose.position.x;
+                const float dy=thumb.pose.position.y-index.pose.position.y;
+                const float dz=thumb.pose.position.z-index.pose.position.z;
+                const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
+                if(!firstHand)state<<",";
+                firstHand=false;
+                state<<"{\"side\":\"" << names[side] << "\",\"pinch\":"
+                     << (pinch?"true":"false") << ",\"joints\":[";
+                for(size_t j=0;j<joints.size();++j){
+                    if(j)state<<",";
+                    if(joints[j].locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT){
+                        const auto& p=joints[j].pose.position;
+                        state<<"["<<p.x<<","<<p.y<<","<<p.z<<"]";
+                    } else state<<"null";
+                }
+                state<<"]}";
             }
+        }
+        state<<"]}";
+        {
+            std::lock_guard<std::mutex> lock(gHandStateMutex);
+            gHandStateJson=state.str();
         }
     }
     void Draw(const Mat4& vp,XrTime time) {
@@ -664,6 +702,16 @@ private:
     PFN_xrLocateHandJointsEXT locateHand_{nullptr};
 };
 } // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_nonunity_mrenv_MainActivity_nativeGetHandSummary(JNIEnv* env, jobject) {
+    std::string snapshot;
+    {
+        std::lock_guard<std::mutex> lock(gHandStateMutex);
+        snapshot=gHandStateJson;
+    }
+    return env->NewStringUTF(snapshot.c_str());
+}
 
 void android_main(android_app* app) {
     LOGI("Starting native OpenXR MR environment");

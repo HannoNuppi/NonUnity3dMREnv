@@ -5,6 +5,8 @@ import android.app.NativeActivity;
 import android.app.ProgressDialog;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.widget.Toast;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
@@ -39,15 +41,20 @@ import java.util.Locale;
 public final class MainActivity extends NativeActivity {
     private static final String PREFS = "mrenv_settings";
     private static final int REQUEST_MODEL_TREE = 4107;
+    private static final int REQUEST_VOICE_PERMISSIONS = 4211;
+    private static final String HEADSET_CAMERA_PERMISSION = "horizonos.permission.HEADSET_CAMERA";
     private static final long MAX_IMPORT_BYTES = 512L * 1024L * 1024L;
     private static final int MAX_IMPORT_FILES = 2048;
     private static final int MAX_IMPORT_DEPTH = 10;
     private static final String DEFAULT_PERSONA =
         "Du bist der Charakter, dessen 3D-Skin in dieser Mixed-Reality-Szene angezeigt wird. " +
         "Bleibe freundlich, antworte auf Deutsch und in deiner Rolle. " +
-        "Behaupte nicht, Dinge in der realen Umgebung sehen zu können.";
+        "Nutze übermittelte Kamerabilder nur dann, wenn sie vorhanden sind, und beschreibe nur, was darauf erkennbar ist. " +
+        "Behaupte nicht, die Umgebung außerhalb dieser Bilder vollständig sehen zu können.";
 
     private final ArrayList<JSONObject> chatHistory = new ArrayList<>();
+    private QuestVoiceAssistant voiceAssistant;
+    private native String nativeGetHandSummary();
 
     private SharedPreferences prefs() {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -65,10 +72,11 @@ public final class MainActivity extends NativeActivity {
         String folder = p.getString("model_folder_name", "Noch kein Ordner ausgewählt");
         String endpoint = p.getString("ai_endpoint", "");
         String aiStatus = endpoint.isEmpty() ? "Nicht verbunden" : endpoint;
-        String message = "Modellordner: " + folder + "\nLokale KI: " + aiStatus +
+        String voiceStatus = p.getString("voice_endpoint", "").isEmpty() ? "Nicht eingerichtet" : p.getString("voice_endpoint", "");
+        String message = "Modellordner: " + folder + "\nLokale KI: " + aiStatus + "\nVoice-Brücke: " + voiceStatus +
             "\n\nWähle eine Aktion. Für jede Skin kannst du einen eigenen Ordner und ein eigenes Charakterprofil verwenden.";
         String[] actions = {
-            "MR starten",
+            "MR starten (Sprach-KI aktivieren)",
             "Modellordner auf der Quest auswählen",
             "Lokale KI konfigurieren / Skin-Chat"
         };
@@ -78,6 +86,7 @@ public final class MainActivity extends NativeActivity {
             .setItems(actions, (dialog, which) -> {
                 if (which == 0) {
                     dialog.dismiss();
+                    startVoiceAssistant();
                 } else if (which == 1) {
                     pickModelFolder();
                 } else {
@@ -339,8 +348,11 @@ public final class MainActivity extends NativeActivity {
         EditText endpoint = addField(form, "Lokale Server-Adresse",
             "z. B. http://192.168.2.50:1234", p.getString("ai_endpoint", ""),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 1);
+        EditText voiceEndpoint = addField(form, "Voice-/Whisper-Brücke auf dem PC (optional)",
+            "z. B. http://192.168.2.50:8765", p.getString("voice_endpoint", ""),
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 1);
         EditText model = addField(form, "KI-Modell-ID",
-            "z. B. qwen3-vl-2b-instruct", profileValue("model", "qwen3-vl-2b-instruct"),
+            "z. B. qwen3.5:9b", profileValue("model", "qwen3.5:9b"),
             InputType.TYPE_CLASS_TEXT, 1);
         EditText token = addField(form, "Bearer-Token (optional)",
             "Nur falls dein lokaler Server einen Token verlangt",
@@ -362,6 +374,7 @@ public final class MainActivity extends NativeActivity {
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String endpointValue = endpoint.getText().toString().trim();
             String modelValue = model.getText().toString().trim();
+            String voiceEndpointValue = voiceEndpoint.getText().toString().trim();
             if (endpointValue.isEmpty() || modelValue.isEmpty()) {
                 showMessage("Einstellungen fehlen", "Bitte Server-Adresse und KI-Modell-ID eintragen.");
                 return;
@@ -373,8 +386,13 @@ public final class MainActivity extends NativeActivity {
                 return;
             }
 
+            if (!voiceEndpointValue.isEmpty()) {
+                try { normalizeVoiceUrl(voiceEndpointValue); }
+                catch (Exception e) { showMessage("Voice-Server-Adresse ungültig", e.getMessage()); return; }
+            }
             prefs().edit()
                 .putString("ai_endpoint", endpointValue)
+                .putString("voice_endpoint", voiceEndpointValue)
                 .putString("ai_token", token.getText().toString().trim())
                 .putString(profilePrefix() + "name", character.getText().toString().trim())
                 .putString(profilePrefix() + "model", modelValue)
@@ -489,7 +507,7 @@ public final class MainActivity extends NativeActivity {
 
     private String requestChatCompletion(ArrayList<JSONObject> history) throws Exception {
         String endpoint = normalizeChatUrl(prefs().getString("ai_endpoint", ""));
-        String model = profileValue("model", "qwen3-vl-2b-instruct");
+        String model = profileValue("model", "qwen3.5:9b");
         String token = prefs().getString("ai_token", "");
         HttpURLConnection connection = null;
         try {
@@ -592,6 +610,99 @@ public final class MainActivity extends NativeActivity {
         } catch (NumberFormatException e) {
             return false;
         }
+    }
+
+
+    private void startVoiceAssistant() {
+        String bridge = prefs().getString("voice_endpoint", "").trim();
+        if (bridge.isEmpty()) {
+            Toast.makeText(this, "Trage zuerst die Voice-Brücke deines PCs in den KI-Einstellungen ein.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try { normalizeVoiceUrl(bridge); }
+        catch (Exception e) { showMessage("Voice-Server-Adresse ungültig", e.getMessage()); return; }
+
+        ArrayList<String> missing = new ArrayList<>();
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            missing.add(android.Manifest.permission.RECORD_AUDIO);
+        if (checkSelfPermission(HEADSET_CAMERA_PERMISSION) != PackageManager.PERMISSION_GRANTED)
+            missing.add(HEADSET_CAMERA_PERMISSION);
+        if (!missing.isEmpty()) {
+            requestPermissions(missing.toArray(new String[0]), REQUEST_VOICE_PERMISSIONS);
+            return;
+        }
+        beginVoiceAssistant();
+    }
+
+    private void beginVoiceAssistant() {
+        stopVoiceAssistant();
+        String name = profileValue("name", prefs().getString("model_folder_name", "Skin"));
+        String persona = profileValue("persona", DEFAULT_PERSONA);
+        String endpoint;
+        try { endpoint = normalizeVoiceUrl(prefs().getString("voice_endpoint", "")); }
+        catch (Exception e) { showMessage("Voice-Server-Adresse ungültig", e.getMessage()); return; }
+
+        voiceAssistant = new QuestVoiceAssistant(this, endpoint, name, persona,
+            () -> nativeGetHandSummary(), new QuestVoiceAssistant.Listener() {
+                @Override public void onReply(String transcript, String answer) {
+                    runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(name + " (Sprachantwort)")
+                        .setMessage("Erkannt: " + transcript + "\n\n" + answer)
+                        .setPositiveButton("Weiter zuhören", (d, w) -> {
+                            if (voiceAssistant != null) voiceAssistant.resumeListening();
+                        })
+                        .setNegativeButton("Voice beenden", (d, w) -> stopVoiceAssistant())
+                        .setOnCancelListener(d -> {
+                            if (voiceAssistant != null) voiceAssistant.resumeListening();
+                        })
+                        .show());
+                }
+                @Override public void onError(String message) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Voice-KI: " + message, Toast.LENGTH_LONG).show());
+                }
+            });
+        voiceAssistant.start();
+        Toast.makeText(this, "Sprach-KI aktiv. Sprich normal mit deiner Skin.", Toast.LENGTH_LONG).show();
+    }
+
+    private void stopVoiceAssistant() {
+        if (voiceAssistant != null) {
+            voiceAssistant.stop();
+            voiceAssistant = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_VOICE_PERMISSIONS) {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                beginVoiceAssistant();
+            } else {
+                Toast.makeText(this, "Mikrofonzugriff wurde nicht erteilt; Sprach-KI bleibt aus.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopVoiceAssistant();
+        super.onDestroy();
+    }
+
+    private static String normalizeVoiceUrl(String endpoint) throws Exception {
+        String value = endpoint == null ? "" : endpoint.trim().replaceAll("/+$", "");
+        java.net.URI uri = new java.net.URI(value);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (host == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null ||
+            uri.getRawFragment() != null ||
+            (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("Nutze eine gültige PC-Adresse wie http://192.168.2.50:8765.");
+        }
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        if (path.endsWith("/voice-chat")) return value;
+        return value + "/voice-chat";
     }
 
     private void showMessage(String title, String message) {
