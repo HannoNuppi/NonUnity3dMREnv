@@ -171,8 +171,12 @@ im lokalen Raum in Metern sowie eine grobe Daumen-Zeigefinger-Pinch-Erkennung.
    Ollama bleibt ausschließlich auf localhost erreichbar.
 4. Die LAN-IPv4-Adresse des PCs ermitteln, z. B. 192.168.2.50.
 5. In den Quest-KI-Einstellungen die Voice-/Whisper-Brücke auf
-   http://192.168.2.50:8765 setzen. Der Textchat kann separat auf
-   http://192.168.2.50:11434 mit Modell-ID qwen3.5:9b zeigen.
+   http://192.168.2.50:8765 setzen und als Modell-ID qwen3.5:9b verwenden.
+   Für Voice-only kann das Feld "Lokale Server-Adresse" leer bleiben. Dadurch
+   muss Ollamas Port 11434 nicht für die Quest geöffnet werden.
+6. Den normalen Textchat-Endpunkt nur ausfüllen, wenn du zusätzlich den
+   separaten manuellen Textchat nutzen möchtest und Ollama bewusst für
+   Verbindungen aus deinem privaten LAN konfiguriert hast.
 
 Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher der RTX 5060
 Ti für Qwen frei bleibt.
