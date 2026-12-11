@@ -283,6 +283,8 @@ struct GltfModel::Impl {
     std::unordered_map<const cgltf_texture*,GLuint> textureCache;
     std::vector<bool> nodeHasAnimation;
     size_t activeClip{static_cast<size_t>(-1)};
+    size_t gestureClip{static_cast<size_t>(-1)};
+    std::string activeGesture{"neutral"};
     float movementSpeed{0.0f};
     float modelScale{1.0f};
     float centerX{0.0f},minY{0.0f},centerZ{0.0f};
@@ -778,6 +780,21 @@ struct GltfModel::Impl {
         activeClip=wanted;
     }
 
+    void SetGesture(const std::string& value) {
+        const std::string normalized=Lower(value);
+        if (normalized==activeGesture) return;
+        activeGesture=normalized;
+        gestureClip=static_cast<size_t>(-1);
+        if (normalized=="wave") gestureClip=FindClip({"wave","greet","hello"});
+        else if (normalized=="point") gestureClip=FindClip({"pointing","point"});
+        else if (normalized=="thumbs_up") gestureClip=FindClip({"thumbsup","thumbs_up","thumbs-up","approve","like"});
+        else if (normalized=="open_palm") gestureClip=FindClip({"open_hand","openhand","open_palm"});
+        else if (normalized=="fist") gestureClip=FindClip({"fist","clench"});
+        else if (normalized=="pinch") gestureClip=FindClip({"pinch","grab","hold"});
+        if (gestureClip<clips.size())
+            MLOGI("Gesture '%s' selects animation '%s'",normalized.c_str(),clips[gestureClip].name.c_str());
+    }
+
     float Hermite(float p0,float m0,float p1,float m1,float t,float dt) const {
         const float t2=t*t,t3=t2*t;
         const float h00=2*t3-3*t2+1;
@@ -849,8 +866,9 @@ struct GltfModel::Impl {
         SelectAnimationForSpeed();
 
         std::vector<Pose> pose=restPose;
-        if (activeClip<clips.size()) {
-            const AnimationClip& clip=clips[activeClip];
+        const size_t clipToPlay=gestureClip<clips.size()?gestureClip:activeClip;
+        if (clipToPlay<clips.size()) {
+            const AnimationClip& clip=clips[clipToPlay];
             const float duration=clip.end-clip.start;
             float localTime=clip.start;
             if (duration>1.0e-5f && std::isfinite(timeSeconds)) {
@@ -1035,6 +1053,8 @@ struct GltfModel::Impl {
         meshes.clear(); skins.clear(); clips.clear();
         restPose.clear(); restLocalMatrices.clear(); worldMatrices.clear(); nodeHasAnimation.clear();
         activeClip=static_cast<size_t>(-1);
+        gestureClip=static_cast<size_t>(-1);
+        activeGesture="neutral";
         loaded=false;
         lastPoseTime=std::numeric_limits<double>::quiet_NaN();
     }
@@ -1047,6 +1067,9 @@ bool GltfModel::IsLoaded() const { return impl_ && impl_->loaded; }
 void GltfModel::SetMovementSpeed(float speed) {
     impl_->movementSpeed=std::max(0.0f,std::isfinite(speed)?speed:0.0f);
     impl_->SelectAnimationForSpeed();
+}
+void GltfModel::SetGesture(const std::string& gesture) {
+    if (impl_) impl_->SetGesture(gesture);
 }
 void GltfModel::Draw(const float* viewProjection,double timeSeconds) {
     if (impl_) impl_->Draw(viewProjection,timeSeconds);

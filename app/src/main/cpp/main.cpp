@@ -551,11 +551,97 @@ private:
             if (XR_FAILED(r)) { trackers_[i]=XR_NULL_HANDLE; Error("xrCreateHandTrackerEXT",r); }
         }
     }
+    struct WaveTrackerState {
+        float lastX{0.0f};
+        int lastDirection{0};
+        int reversals{0};
+        XrTime lastMotionTime{0};
+        bool initialized{false};
+    };
+
+    static bool JointPositionValid(const XrHandJointLocationEXT& joint) {
+        return (joint.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)!=0;
+    }
+
+    static float JointDistance(const XrVector3f& a,const XrVector3f& b) {
+        const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
+        return std::sqrt(x*x+y*y+z*z);
+    }
+
+    static bool FingerExtended(
+        const std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT>& joints,
+        XrHandJointEXT proximal,XrHandJointEXT tip) {
+        const auto& wrist=joints[XR_HAND_JOINT_WRIST_EXT];
+        const auto& base=joints[proximal];
+        const auto& end=joints[tip];
+        if (!JointPositionValid(wrist)||!JointPositionValid(base)||!JointPositionValid(end)) return false;
+        const float baseDistance=JointDistance(wrist.pose.position,base.pose.position);
+        const float tipDistance=JointDistance(wrist.pose.position,end.pose.position);
+        return tipDistance>baseDistance*1.22f && tipDistance-baseDistance>0.02f;
+    }
+
+    std::string ClassifyGesture(
+        const std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT>& joints,
+        size_t side,XrTime time,bool pinch) {
+        if (pinch) return "pinch";
+        const bool index=FingerExtended(joints,XR_HAND_JOINT_INDEX_PROXIMAL_EXT,XR_HAND_JOINT_INDEX_TIP_EXT);
+        const bool middle=FingerExtended(joints,XR_HAND_JOINT_MIDDLE_PROXIMAL_EXT,XR_HAND_JOINT_MIDDLE_TIP_EXT);
+        const bool ring=FingerExtended(joints,XR_HAND_JOINT_RING_PROXIMAL_EXT,XR_HAND_JOINT_RING_TIP_EXT);
+        const bool little=FingerExtended(joints,XR_HAND_JOINT_LITTLE_PROXIMAL_EXT,XR_HAND_JOINT_LITTLE_TIP_EXT);
+        const bool thumb=FingerExtended(joints,XR_HAND_JOINT_THUMB_PROXIMAL_EXT,XR_HAND_JOINT_THUMB_TIP_EXT);
+
+        if (thumb&&!index&&!middle&&!ring&&!little) return "thumbs_up";
+        if (index&&!middle&&!ring&&!little) return "point";
+        const bool openPalm=index&&middle&&ring&&little;
+        if (openPalm && JointPositionValid(joints[XR_HAND_JOINT_PALM_EXT])) {
+            WaveTrackerState& wave=waveStates_[side];
+            const float x=joints[XR_HAND_JOINT_PALM_EXT].pose.position.x;
+            if (!wave.initialized) {
+                wave.lastX=x;
+                wave.initialized=true;
+            } else {
+                const float dx=x-wave.lastX;
+                if (std::fabs(dx)>0.0025f) {
+                    const int direction=dx>0.0f?1:-1;
+                    if (wave.lastDirection!=0 && direction!=wave.lastDirection) {
+                        if (wave.lastMotionTime!=0 && time-wave.lastMotionTime<=850000000LL)
+                            ++wave.reversals;
+                        else
+                            wave.reversals=1;
+                    }
+                    wave.lastDirection=direction;
+                    wave.lastMotionTime=time;
+                }
+                wave.lastX=x;
+            }
+            if (wave.lastMotionTime==0 || time-wave.lastMotionTime>850000000LL) {
+                wave.reversals=0;
+                wave.lastDirection=0;
+            }
+            if (wave.reversals>=2) {
+                wave.reversals=0;
+                wave.lastDirection=0;
+                wave.lastMotionTime=time;
+                return "wave";
+            }
+            return "open_palm";
+        }
+
+        WaveTrackerState& wave=waveStates_[side];
+        if (time-wave.lastMotionTime>850000000LL) {
+            wave.reversals=0;
+            wave.lastDirection=0;
+        }
+        if (!index&&!middle&&!ring&&!little&&!thumb) return "fist";
+        return "neutral";
+    }
+
     void UpdateHands(XrTime time) {
         points_.clear();
         std::ostringstream state;
         state << std::fixed << std::setprecision(3) << "{\"hands\":[";
         bool firstHand=true;
+        std::string leftGesture="neutral",rightGesture="neutral";
         if (locateHand_) {
             const std::array<const char*,2> names{"left","right"};
             for (size_t side=0;side<trackers_.size();++side) {
@@ -581,10 +667,12 @@ private:
                 const float dy=thumb.pose.position.y-index.pose.position.y;
                 const float dz=thumb.pose.position.z-index.pose.position.z;
                 const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
+                const std::string gesture=ClassifyGesture(joints,side,time,pinch);
+                if (side==0) leftGesture=gesture; else rightGesture=gesture;
                 if(!firstHand)state<<",";
                 firstHand=false;
                 state<<"{\"side\":\"" << names[side] << "\",\"pinch\":"
-                     << (pinch?"true":"false") << ",\"joints\":[";
+                     << (pinch?"true":"false") << ",\"gesture\":\"" << gesture << "\",\"joints\":[";
                 for(size_t j=0;j<joints.size();++j){
                     if(j)state<<",";
                     if(joints[j].locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT){
@@ -595,7 +683,9 @@ private:
                 state<<"]}";
             }
         }
-        state<<"]}";
+        const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
+        model_.SetGesture(activeGesture);
+        state<<"],\"active_gesture\":\"" << activeGesture << "\"}";
         {
             std::lock_guard<std::mutex> lock(gHandStateMutex);
             gHandStateJson=state.str();
@@ -697,6 +787,7 @@ private:
     PFN_xrPassthroughLayerResumeFB resumePassLayer_{nullptr};
     PFN_xrPassthroughLayerPauseFB pausePassLayer_{nullptr};
     std::array<XrHandTrackerEXT,2> trackers_{XR_NULL_HANDLE,XR_NULL_HANDLE};
+    std::array<WaveTrackerState,2> waveStates_{};
     PFN_xrCreateHandTrackerEXT createHand_{nullptr};
     PFN_xrDestroyHandTrackerEXT destroyHand_{nullptr};
     PFN_xrLocateHandJointsEXT locateHand_{nullptr};
