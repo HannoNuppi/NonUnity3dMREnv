@@ -71,21 +71,14 @@ def wait_for_ollama_unload(timeout_seconds: int = 45) -> bool:
     else:
         return False
 
-    target = OLLAMA_MODEL.lower()
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
             request = urllib.request.Request(ps_url, headers={"Accept": "application/json"})
             with urllib.request.urlopen(request, timeout=4) as response:
                 state = json.loads(response.read().decode("utf-8"))
-            loaded_models = state.get("models", [])
-            still_loaded = False
-            for item in loaded_models:
-                name = str(item.get("name") or item.get("model") or "").lower()
-                if name == target or name.split(":")[0] == target.split(":")[0]:
-                    still_loaded = True
-                    break
-            if not still_loaded:
+            # Wait for every Ollama model to leave memory, not just the selected chat model.
+            if not state.get("models", []):
                 return True
         except Exception as exc:
             print(f"[TTS] Ollama-VRAM-Status nicht lesbar: {exc}")
