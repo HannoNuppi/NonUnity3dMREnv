@@ -20,6 +20,7 @@ import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Size;
+import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -44,7 +45,7 @@ import java.util.function.Supplier;
 
 final class QuestVoiceAssistant {
     interface Listener {
-        void onReply(String transcript, String answer);
+        void onReply(String transcript, String answer, byte[] speechAudio);
         void onError(String message);
     }
     private static final String CAMERA_PERMISSION = "horizonos.permission.HEADSET_CAMERA";
@@ -198,11 +199,17 @@ final class QuestVoiceAssistant {
             JSONObject result=callBridge(toWav(pcm),messages.toString(),hands,image1,image2);
             String transcript=result.optString("transcript","").trim();
             String answer=result.optString("answer","").trim();
+            String speech64=result.optString("speech_audio_base64","");
+            byte[] speechAudio=null;
+            if (!speech64.isEmpty()) {
+                try { speechAudio=Base64.decode(speech64,Base64.DEFAULT); }
+                catch (IllegalArgumentException ignored) { speechAudio=null; }
+            }
             if (transcript.isEmpty()||answer.isEmpty()) throw new IOException("Keine gültige Transkription oder KI-Antwort erhalten.");
             history.add(new JSONObject().put("role","user").put("content",transcript));
             history.add(new JSONObject().put("role","assistant").put("content",answer));
             while (history.size()>17) history.remove(1);
-            listener.onReply(transcript,answer);
+            listener.onReply(transcript,answer,speechAudio);
         } catch (Exception e) {
             waiting=false;
             listener.onError(e.getMessage()==null?"Unbekannter Voice-Fehler.":e.getMessage());
@@ -261,7 +268,7 @@ final class QuestVoiceAssistant {
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         byte[] b=new byte[4096]; int n;
         while((n=in.read(b))!=-1) {
-            if(out.size()+n>1024*1024)throw new IOException("Antwort vom PC ist zu groß.");
+            if(out.size()+n>12*1024*1024)throw new IOException("Antwort vom PC ist zu groß.");
             out.write(b,0,n);
         }
         return out.toString("UTF-8");

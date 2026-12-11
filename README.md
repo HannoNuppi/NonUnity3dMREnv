@@ -159,14 +159,25 @@ Passthrough-Kamera anhand des Meta-camera_source-Tags und wandelt YUV420 in
 JPEG um. Die Kamera ist optional; Sprache und Handdaten funktionieren auch
 ohne Kamerabild.
 
-Der AI-Kontext enthält links/rechts die OpenXR-Handgelenk-/Gelenkpositionen
-im lokalen Raum in Metern sowie eine grobe Daumen-Zeigefinger-Pinch-Erkennung.
+Der AI-Kontext enthält links/rechts die OpenXR-Gelenkpositionen im lokalen
+Raum in Metern und die erkannten Gesten. Die Klassifikation umfasst Pinch,
+Daumen hoch, Zeigen, offene Hand, Faust und Winken (offene Hand mit
+seitlicher Richtungsumkehr). Die Erkennung ist heuristisch und kann je nach
+Handhaltung und Trackingqualität variieren.
+
+Erkannte Gesten werden zusätzlich direkt an den Animationscontroller des
+importierten GLB weitergegeben. Der Controller sucht passende Clipnamen:
+wave/greet/hello, point/pointing, thumbsup/thumbs_up, open_hand/open_palm,
+fist/clench und pinch/grab/hold. Fehlt ein passender Clip, bleibt die normale
+Idle-/Bewegungsanimation aktiv. Die Animationen müssen als separate
+glTF-Animationsclips exportiert sein.
 
 ### PC einrichten
 
 1. Ollama für Windows installieren und einmal starten.
 2. tools/start_voice_ai.bat öffnen. Beim ersten Start werden die Python-Umgebung,
-   die Voice-Brücke, qwen3.5:9b und Whisper small eingerichtet.
+   die Voice-Brücke, qwen3.5:9b, Whisper small und die optionale lokale
+   Windows-Sprachausgabe eingerichtet.
 3. Python in der privaten Windows-Firewall freigeben. Die Brücke nutzt TCP 8765;
    Ollama bleibt ausschließlich auf localhost erreichbar.
 4. Die LAN-IPv4-Adresse des PCs ermitteln, z. B. 192.168.2.50.
@@ -179,12 +190,19 @@ im lokalen Raum in Metern sowie eine grobe Daumen-Zeigefinger-Pinch-Erkennung.
    Verbindungen aus deinem privaten LAN konfiguriert hast.
 
 Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher der RTX 5060
-Ti für Qwen frei bleibt.
+Ti für Qwen frei bleibt. Die Antwort wird mit einer installierten deutschen
+Windows-SAPI-Stimme lokal als WAV erzeugt und auf der Quest abgespielt. Ist
+keine passende TTS-Stimme installiert, bleibt die Textantwort weiterhin nutzbar.
 
-### Noch nicht enthalten
+### Bekannte Grenzen
 
 - Zielgerät ist Quest 3/3S mit Horizon OS v74+ und aktiviertem Passthrough.
 - Die Sprachaktivitätserkennung ist ein RMS-Schwellwert, kein neuronaler VAD;
   laute Hintergrundgeräusche können Fehlstarts auslösen.
-- Die AI-Antwort wird als Dialog angezeigt; Sprachausgabe und das direkte
-  Steuern von Animationen durch Gesten sind noch nicht integriert.
+- Die Gestenerkennung ist regelbasiert und nicht trainiert; stark verdeckte
+  oder teilweise verlorene Handgelenke können zu falschen Klassifikationen führen.
+- Animationen werden nur dann passend umgeschaltet, wenn das GLB einen Clip
+  mit einem der oben genannten Namen enthält. Aktuell gibt es kein Blending
+  zwischen diesen Clips.
+- Die lokale Sprachausgabe benötigt eine installierte Windows-SAPI-Stimme.
+  Die Quest zeigt die Textantwort weiterhin an, wenn keine Stimme verfügbar ist.
