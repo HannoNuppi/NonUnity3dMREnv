@@ -142,3 +142,45 @@ read, record or export camera images from the physical environment.
 - XR_FB_passthrough and XR_EXT_hand_tracking
 - cgltf (MIT) for glTF 2.0 parsing
 - stb_image (public domain) for embedded/local image decoding
+
+
+## Lokale Sprach-KI mit Quest-Kamera und Handtracking
+
+Beim Start von "MR starten (Sprach-KI aktivieren)" erkennt die Quest Sprache
+lokal per einfacher Lautstärke-/Stille-Erkennung. Ein Sprachabschnitt endet
+nach etwa 850 ms Stille oder spätestens nach 15 Sekunden. Die Quest sendet
+diesen WAV-Abschnitt an den PC, wo faster-whisper Deutsch transkribiert und
+Ollama die Antwort erzeugt.
+
+Während des Sprechabschnitts nimmt die Quest eine Momentaufnahme der
+Passthrough-RGB-Kamera auf und eine weitere kurz danach. Die Kamera wird nur
+für die jeweilige Einzelaufnahme geöffnet. Das Programm erkennt die
+Passthrough-Kamera anhand des Meta-camera_source-Tags und wandelt YUV420 in
+JPEG um. Die Kamera ist optional; Sprache und Handdaten funktionieren auch
+ohne Kamerabild.
+
+Der AI-Kontext enthält links/rechts die OpenXR-Handgelenk-/Gelenkpositionen
+im lokalen Raum in Metern sowie eine grobe Daumen-Zeigefinger-Pinch-Erkennung.
+
+### PC einrichten
+
+1. Ollama für Windows installieren und einmal starten.
+2. tools/start_voice_ai.bat öffnen. Beim ersten Start werden die Python-Umgebung,
+   die Voice-Brücke, qwen3.5:9b und Whisper small eingerichtet.
+3. Python in der privaten Windows-Firewall freigeben. Die Brücke nutzt TCP 8765;
+   Ollama bleibt ausschließlich auf localhost erreichbar.
+4. Die LAN-IPv4-Adresse des PCs ermitteln, z. B. 192.168.2.50.
+5. In den Quest-KI-Einstellungen die Voice-/Whisper-Brücke auf
+   http://192.168.2.50:8765 setzen. Der Textchat kann separat auf
+   http://192.168.2.50:11434 mit Modell-ID qwen3.5:9b zeigen.
+
+Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher der RTX 5060
+Ti für Qwen frei bleibt.
+
+### Noch nicht enthalten
+
+- Zielgerät ist Quest 3/3S mit Horizon OS v74+ und aktiviertem Passthrough.
+- Die Sprachaktivitätserkennung ist ein RMS-Schwellwert, kein neuronaler VAD;
+  laute Hintergrundgeräusche können Fehlstarts auslösen.
+- Die AI-Antwort wird als Dialog angezeigt; Sprachausgabe und das direkte
+  Steuern von Animationen durch Gesten sind noch nicht integriert.
