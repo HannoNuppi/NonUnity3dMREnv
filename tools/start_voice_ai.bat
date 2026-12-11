@@ -15,12 +15,12 @@ if errorlevel 1 (
 )
 where py >nul 2>nul
 if errorlevel 1 (
-  echo [FEHLER] Python Launcher fehlt. Bitte Python 3.11+ installieren.
+  echo [FEHLER] Python 3.12 fehlt. Bitte Python 3.12 installieren.
   pause
   exit /b 1
 )
 if not exist ".venv\Scripts\python.exe" (
-  py -3 -m venv .venv
+  py -3.12 -m venv .venv
   if errorlevel 1 goto :failed
 )
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
