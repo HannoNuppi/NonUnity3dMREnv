@@ -18,9 +18,52 @@ WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "de")
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_TTS_TEXT_CHARS = 1800
 
-app = FastAPI(title="NonUnity MR Local Voice AI", version="0.1.0")
+app = FastAPI(title="NonUnity MR Local Voice AI", version="0.2.0")
 model_lock = Lock()
+tts_lock = Lock()
+
+
+def synthesize_speech(text: str) -> Optional[str]:
+    """Create an optional offline WAV response using the Windows SAPI voice."""
+    if not text:
+        return None
+    audio_path = None
+    try:
+        import pyttsx3
+
+        with tts_lock:
+            engine = pyttsx3.init(driverName="sapi5" if os.name == "nt" else None)
+            voices = engine.getProperty("voices") or []
+            for voice in voices:
+                details = " ".join(
+                    [str(getattr(voice, "id", "")), str(getattr(voice, "name", "")),
+                     str(getattr(voice, "languages", ""))]
+                ).lower()
+                if "german" in details or "de-de" in details or "de_" in details or "de-" in details:
+                    engine.setProperty("voice", voice.id)
+                    break
+            engine.setProperty("rate", int(os.getenv("TTS_RATE", "178")))
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+                audio_path = Path(handle.name)
+            engine.save_to_file(text[:MAX_TTS_TEXT_CHARS], str(audio_path))
+            engine.runAndWait()
+            engine.stop()
+            audio = audio_path.read_bytes()
+            if len(audio) < 44 or audio[:4] != b"RIFF" or len(audio) > 8 * 1024 * 1024:
+                return None
+            return base64.b64encode(audio).decode("ascii")
+    except Exception as exc:
+        # Keep text chat available even when Windows has no usable SAPI voice.
+        print(f"[TTS] Lokale Sprachausgabe nicht verfügbar: {exc}")
+        return None
+    finally:
+        if audio_path is not None:
+            try:
+                audio_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 @lru_cache(maxsize=1)
@@ -31,7 +74,12 @@ def get_whisper() -> WhisperModel:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "model": OLLAMA_MODEL, "whisper": WHISPER_MODEL}
+    return {
+        "status": "ok",
+        "model": OLLAMA_MODEL,
+        "whisper": WHISPER_MODEL,
+        "tts": "Windows SAPI (optional)",
+    }
 
 
 @app.post("/voice-chat")
@@ -118,7 +166,13 @@ async def voice_chat(
         raise HTTPException(status_code=502, detail=f"Ungültige Ollama-Antwort: {exc}") from exc
     if not answer:
         raise HTTPException(status_code=502, detail="Ollama hat leer geantwortet.")
-    return {"transcript": transcript, "answer": answer, "images_received": len(image_data)}
+    speech_audio = synthesize_speech(answer)
+    return {
+        "transcript": transcript,
+        "answer": answer,
+        "images_received": len(image_data),
+        "speech_audio_base64": speech_audio or "",
+    }
 
 
 if __name__ == "__main__":

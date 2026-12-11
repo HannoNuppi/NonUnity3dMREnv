@@ -10,6 +10,7 @@ import android.widget.Toast;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.text.InputType;
@@ -54,6 +55,8 @@ public final class MainActivity extends NativeActivity {
 
     private final ArrayList<JSONObject> chatHistory = new ArrayList<>();
     private QuestVoiceAssistant voiceAssistant;
+    private MediaPlayer speechPlayer;
+    private File speechAudioFile;
     private native String nativeGetHandSummary();
 
     private SharedPreferences prefs() {
@@ -650,18 +653,30 @@ public final class MainActivity extends NativeActivity {
 
         voiceAssistant = new QuestVoiceAssistant(this, endpoint, name, persona,
             () -> nativeGetHandSummary(), new QuestVoiceAssistant.Listener() {
-                @Override public void onReply(String transcript, String answer) {
-                    runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(name + " (Sprachantwort)")
-                        .setMessage("Erkannt: " + transcript + "\n\n" + answer)
-                        .setPositiveButton("Weiter zuhören", (d, w) -> {
-                            if (voiceAssistant != null) voiceAssistant.resumeListening();
-                        })
-                        .setNegativeButton("Voice beenden", (d, w) -> stopVoiceAssistant())
-                        .setOnCancelListener(d -> {
-                            if (voiceAssistant != null) voiceAssistant.resumeListening();
-                        })
-                        .show());
+                @Override public void onReply(String transcript, String answer, byte[] speechAudio) {
+                    runOnUiThread(() -> {
+                        AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                            .setTitle(name + " (Sprachantwort)")
+                            .setMessage("Erkannt: " + transcript + "\n\n" + answer)
+                            .setPositiveButton("Weiter zuhören", (d, w) -> {
+                                stopAssistantSpeech();
+                                if (voiceAssistant != null) voiceAssistant.resumeListening();
+                            })
+                            .setNegativeButton("Voice beenden", (d, w) -> stopVoiceAssistant())
+                            .setOnCancelListener(d -> {
+                                stopAssistantSpeech();
+                                if (voiceAssistant != null) voiceAssistant.resumeListening();
+                            })
+                            .create();
+                        dialog.show();
+                        if (speechAudio != null && speechAudio.length > 44) {
+                            playAssistantSpeech(speechAudio);
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                "Keine lokale TTS-Stimme verfügbar; Antwort wird nur angezeigt.",
+                                Toast.LENGTH_LONG).show();
+                        }
+                    });
                 }
                 @Override public void onError(String message) {
                     runOnUiThread(() -> Toast.makeText(MainActivity.this, "Voice-KI: " + message, Toast.LENGTH_LONG).show());
@@ -671,7 +686,59 @@ public final class MainActivity extends NativeActivity {
         Toast.makeText(this, "Sprach-KI aktiv. Sprich normal mit deiner Skin.", Toast.LENGTH_LONG).show();
     }
 
+    private void playAssistantSpeech(byte[] wavBytes) {
+        stopAssistantSpeech();
+        File audioFile = new File(getCacheDir(), "assistant-response.wav");
+        MediaPlayer player = new MediaPlayer();
+        try {
+            try (FileOutputStream stream = new FileOutputStream(audioFile)) {
+                stream.write(wavBytes);
+                stream.flush();
+            }
+            speechAudioFile = audioFile;
+            speechPlayer = player;
+            player.setDataSource(audioFile.getAbsolutePath());
+            player.setOnPreparedListener(mp -> {
+                if (speechPlayer == mp) mp.start();
+                else mp.release();
+            });
+            player.setOnCompletionListener(mp -> releaseAssistantSpeech(mp, audioFile));
+            player.setOnErrorListener((mp, what, extra) -> {
+                releaseAssistantSpeech(mp, audioFile);
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                    "Sprachausgabe konnte nicht abgespielt werden.", Toast.LENGTH_SHORT).show());
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            releaseAssistantSpeech(player, audioFile);
+            Toast.makeText(this, "Sprachausgabe: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void releaseAssistantSpeech(MediaPlayer player, File audioFile) {
+        if (speechPlayer == player) speechPlayer = null;
+        if (speechAudioFile == audioFile) speechAudioFile = null;
+        try { player.release(); } catch (Exception ignored) { }
+        try { audioFile.delete(); } catch (Exception ignored) { }
+    }
+
+    private void stopAssistantSpeech() {
+        MediaPlayer player = speechPlayer;
+        File audioFile = speechAudioFile;
+        speechPlayer = null;
+        speechAudioFile = null;
+        if (player != null) {
+            try { if (player.isPlaying()) player.stop(); } catch (Exception ignored) { }
+            try { player.release(); } catch (Exception ignored) { }
+        }
+        if (audioFile != null) {
+            try { audioFile.delete(); } catch (Exception ignored) { }
+        }
+    }
+
     private void stopVoiceAssistant() {
+        stopAssistantSpeech();
         if (voiceAssistant != null) {
             voiceAssistant.stop();
             voiceAssistant = null;
@@ -693,6 +760,7 @@ public final class MainActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         stopVoiceAssistant();
+        stopAssistantSpeech();
         super.onDestroy();
     }
 
