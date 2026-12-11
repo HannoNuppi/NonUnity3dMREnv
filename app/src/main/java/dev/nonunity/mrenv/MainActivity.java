@@ -375,15 +375,17 @@ public final class MainActivity extends NativeActivity {
             String endpointValue = endpoint.getText().toString().trim();
             String modelValue = model.getText().toString().trim();
             String voiceEndpointValue = voiceEndpoint.getText().toString().trim();
-            if (endpointValue.isEmpty() || modelValue.isEmpty()) {
-                showMessage("Einstellungen fehlen", "Bitte Server-Adresse und KI-Modell-ID eintragen.");
+            if (modelValue.isEmpty() || (endpointValue.isEmpty() && voiceEndpointValue.isEmpty())) {
+                showMessage("Einstellungen fehlen", "Bitte ein KI-Modell und mindestens einen Server-Endpunkt eintragen.");
                 return;
             }
-            try {
-                normalizeChatUrl(endpointValue);
-            } catch (Exception e) {
-                showMessage("Server-Adresse ungültig", e.getMessage());
-                return;
+            if (!endpointValue.isEmpty()) {
+                try {
+                    normalizeChatUrl(endpointValue);
+                } catch (Exception e) {
+                    showMessage("Server-Adresse ungültig", e.getMessage());
+                    return;
+                }
             }
 
             if (!voiceEndpointValue.isEmpty()) {
@@ -400,7 +402,11 @@ public final class MainActivity extends NativeActivity {
                 .apply();
             chatHistory.clear();
             dialog.dismiss();
-            showAiChatDialog();
+            if (endpointValue.isEmpty()) {
+                showStartupMenu();
+            } else {
+                showAiChatDialog();
+            }
         }));
         dialog.show();
     }
