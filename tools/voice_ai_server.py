@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from functools import lru_cache
@@ -16,19 +17,106 @@ OLLAMA_URL = os.getenv("OLLAMA_CHAT_URL", "http://127.0.0.1:11434/api/chat")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "de")
+VOXCPM_TTS_URL = os.getenv("VOXCPM_TTS_URL", "http://127.0.0.1:8766").rstrip("/")
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_TTS_TEXT_CHARS = 1800
+MAX_VOXCPM_TTS_TEXT_CHARS = 900
+MAX_TTS_WAV_BYTES = 8 * 1024 * 1024
 
-app = FastAPI(title="NonUnity MR Local Voice AI", version="0.2.0")
+app = FastAPI(title="NonUnity MR Local Voice AI", version="0.3.0")
 model_lock = Lock()
 tts_lock = Lock()
 
 
-def synthesize_speech(text: str) -> Optional[str]:
-    """Create an optional offline WAV response using the Windows SAPI voice."""
+def _voxcpm_request(path: str, payload: Optional[dict] = None, timeout: int = 8) -> dict:
+    data = None
+    headers = {"Accept": "application/json"}
+    method = "GET"
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        method = "POST"
+    request = urllib.request.Request(
+        f"{VOXCPM_TTS_URL}{path}", data=data, headers=headers, method=method
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def voxcpm_worker_available() -> bool:
+    try:
+        result = _voxcpm_request("/health", timeout=2)
+        return result.get("status") == "ok"
+    except Exception:
+        return False
+
+
+def release_voxcpm_for_chat() -> bool:
+    """Free VRAM before Ollama loads its model."""
+    if not voxcpm_worker_available():
+        return False
+    try:
+        _voxcpm_request("/unload", payload={}, timeout=15)
+        return True
+    except Exception as exc:
+        print(f"[TTS] VoxCPM2 konnte vor Ollama nicht entladen werden: {exc}")
+        return False
+
+
+def wait_for_ollama_unload(timeout_seconds: int = 45) -> bool:
+    """Wait until Ollama has released its GPU model before loading VoxCPM2."""
+    if "/api/chat" in OLLAMA_URL:
+        ps_url = OLLAMA_URL.rsplit("/api/chat", 1)[0].rstrip("/") + "/api/ps"
+    else:
+        return False
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        try:
+            request = urllib.request.Request(ps_url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(request, timeout=4) as response:
+                state = json.loads(response.read().decode("utf-8"))
+            # Wait for every Ollama model to leave memory, not just the selected chat model.
+            if not state.get("models", []):
+                return True
+        except Exception as exc:
+            print(f"[TTS] Ollama-VRAM-Status nicht lesbar: {exc}")
+            return False
+        time.sleep(1)
+    print("[TTS] Ollama hat sein Modell nicht rechtzeitig freigegeben; nutze SAPI als Fallback.")
+    return False
+
+
+def _synthesize_voxcpm(text: str) -> Optional[str]:
+    with tts_lock:
+        result = _voxcpm_request(
+            "/synthesize",
+            {"text": text[:MAX_VOXCPM_TTS_TEXT_CHARS]},
+            timeout=175,
+        )
+    audio = result.get("audio_base64", "")
+    if not isinstance(audio, str) or not audio:
+        return None
+    decoded = base64.b64decode(audio, validate=True)
+    if len(decoded) < 44 or decoded[:4] != b"RIFF" or len(decoded) > MAX_TTS_WAV_BYTES:
+        raise ValueError("VoxCPM2 hat eine ungültige oder zu große WAV-Datei geliefert.")
+    return audio
+
+
+def synthesize_speech(text: str, use_voxcpm: bool = False) -> Optional[str]:
+    """Prefer local VoxCPM2; fall back to the existing Windows SAPI voice."""
     if not text:
         return None
+
+    if use_voxcpm:
+        try:
+            audio = _synthesize_voxcpm(text)
+            if audio:
+                return audio
+        except Exception as exc:
+            print(f"[TTS] VoxCPM2 nicht verfügbar; verwende SAPI-Fallback: {exc}")
+
     audio_path = None
     try:
         import pyttsx3
@@ -51,11 +139,11 @@ def synthesize_speech(text: str) -> Optional[str]:
             engine.runAndWait()
             engine.stop()
             audio = audio_path.read_bytes()
-            if len(audio) < 44 or audio[:4] != b"RIFF" or len(audio) > 8 * 1024 * 1024:
+            if len(audio) < 44 or audio[:4] != b"RIFF" or len(audio) > MAX_TTS_WAV_BYTES:
                 return None
             return base64.b64encode(audio).decode("ascii")
     except Exception as exc:
-        # Keep text chat available even when Windows has no usable SAPI voice.
+        # Keep text chat available even when no local speech engine is usable.
         print(f"[TTS] Lokale Sprachausgabe nicht verfügbar: {exc}")
         return None
     finally:
@@ -78,7 +166,7 @@ def health():
         "status": "ok",
         "model": OLLAMA_MODEL,
         "whisper": WHISPER_MODEL,
-        "tts": "Windows SAPI (optional)",
+        "tts": "VoxCPM2 with SAPI fallback" if voxcpm_worker_available() else "Windows SAPI (optional)",
     }
 
 
@@ -147,12 +235,19 @@ async def voice_chat(
         latest["images"] = image_data
     messages.append(latest)
 
-    payload = json.dumps({
+    # On a 16 GB GPU, don't keep the 9B chat model and VoxCPM2 resident together.
+    vox_ready = release_voxcpm_for_chat()
+    ollama_payload = {
         "model": OLLAMA_MODEL,
         "messages": messages,
         "stream": False,
         "options": {"temperature": 0.65, "num_predict": 256},
-    }).encode("utf-8")
+    }
+    if vox_ready:
+        # Ollama unloads the chat model after its response; VoxCPM2 loads only afterwards.
+        ollama_payload["keep_alive"] = 0
+
+    payload = json.dumps(ollama_payload).encode("utf-8")
     request = urllib.request.Request(
         OLLAMA_URL, data=payload, headers={"Content-Type": "application/json"}, method="POST"
     )
@@ -166,7 +261,9 @@ async def voice_chat(
         raise HTTPException(status_code=502, detail=f"Ungültige Ollama-Antwort: {exc}") from exc
     if not answer:
         raise HTTPException(status_code=502, detail="Ollama hat leer geantwortet.")
-    speech_audio = synthesize_speech(answer)
+
+    use_voxcpm = vox_ready and wait_for_ollama_unload()
+    speech_audio = synthesize_speech(answer, use_voxcpm=use_voxcpm)
     return {
         "transcript": transcript,
         "answer": answer,

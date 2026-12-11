@@ -1,0 +1,31 @@
+name: Check local voice bridge Python
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/*.py"
+      - ".github/workflows/test-voice-python.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/*.py"
+      - ".github/workflows/test-voice-python.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    name: Python syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile voice bridge modules
+        run: python -m py_compile tools/voice_ai_server.py tools/voxcpm_tts_worker.py
