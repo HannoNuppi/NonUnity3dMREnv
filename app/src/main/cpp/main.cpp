@@ -30,7 +30,7 @@ constexpr char kTag[] = "NonUnity3dMREnv";
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
 std::mutex gHandStateMutex;
-std::string gHandStateJson = "{\\\"hands\\\":[]}";
+std::string gHandStateJson = "{\"hands\":[]}";
 constexpr uint32_t kEyes = 2;
 constexpr float kNear = 0.05f;
 constexpr float kFar = 50.0f;
@@ -554,7 +554,7 @@ private:
     void UpdateHands(XrTime time) {
         points_.clear();
         std::ostringstream state;
-        state << std::fixed << std::setprecision(3) << "{\\\"hands\\\":[";
+        state << std::fixed << std::setprecision(3) << "{\"hands\":[";
         bool firstHand=true;
         if (locateHand_) {
             const std::array<const char*,2> names{"left","right"};
@@ -583,8 +583,8 @@ private:
                 const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
                 if(!firstHand)state<<",";
                 firstHand=false;
-                state<<"{\\\"side\\\":\\\"" << names[side] << "\\\",\\\"pinch\\\":"
-                     << (pinch?"true":"false") << ",\\\"joints\\\":[";
+                state<<"{\"side\":\"" << names[side] << "\",\"pinch\":"
+                     << (pinch?"true":"false") << ",\"joints\":[";
                 for(size_t j=0;j<joints.size();++j){
                     if(j)state<<",";
                     if(joints[j].locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT){
