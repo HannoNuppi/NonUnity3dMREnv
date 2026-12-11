@@ -35,6 +35,7 @@ constexpr char kTag[] = "NonUnityGltf";
 constexpr float kTargetHumanHeight = 1.75f;
 constexpr size_t kMaxVerticesPerPrimitive = 2000000;
 constexpr size_t kMaxAnimationJoints = 2048;
+constexpr size_t kMaxMorphTargets = 256;
 
 struct Mat4 { std::array<float, 16> v{}; };
 struct Vec3 { float x{0}, y{0}, z{0}; };
@@ -209,6 +210,11 @@ struct Vertex {
     float weights[4];
 };
 
+struct MorphTargetData {
+    std::vector<float> positions;
+    std::vector<float> normals;
+};
+
 struct PrimitiveGpu {
     GLuint vao{0},vbo{0},ebo{0},baseColorTexture{0};
     GLsizei indexCount{0};
@@ -217,12 +223,16 @@ struct PrimitiveGpu {
     bool doubleSided{false};
     bool hasIndices{false};
     float color[4]{1,1,1,1};
+    std::vector<Vertex> baseVertices;
+    std::vector<Vertex> morphedVertices;
+    std::vector<MorphTargetData> morphTargets;
 };
 
 struct MeshInstance {
     size_t nodeIndex{0};
     size_t skinIndex{static_cast<size_t>(-1)};
     std::vector<PrimitiveGpu> primitives;
+    std::vector<float> lastAppliedMorphWeights;
     GLuint jointTexture{0};
 };
 
@@ -245,6 +255,7 @@ struct AnimationClip {
     float start{0.0f};
     float end{0.0f};
     std::vector<AnimationChannelData> channels;
+    std::vector<AnimationChannelData> morphChannels;
 };
 
 GLuint CompileShader(GLenum type,const char* source) {
@@ -275,6 +286,7 @@ struct GltfModel::Impl {
     GLint baseTextureLoc{-1},jointTextureLoc{-1},hasSkinLoc{-1},alphaCutoffLoc{-1};
     GLuint whiteTexture{0};
     std::vector<Pose> restPose;
+    std::vector<std::vector<float>> restMorphWeights;
     std::vector<Mat4> restLocalMatrices;
     std::vector<Mat4> worldMatrices;
     std::vector<SkinData> skins;
@@ -283,6 +295,7 @@ struct GltfModel::Impl {
     std::unordered_map<const cgltf_texture*,GLuint> textureCache;
     std::vector<bool> nodeHasAnimation;
     size_t activeClip{static_cast<size_t>(-1)};
+    size_t activeMorphClip{static_cast<size_t>(-1)};
     size_t gestureClip{static_cast<size_t>(-1)};
     std::string activeGesture{"neutral"};
     double gestureStartTime{std::numeric_limits<double>::quiet_NaN()};
@@ -587,12 +600,52 @@ struct GltfModel::Impl {
         if (triangleIndices.empty()) return false;
         for (const uint32_t index:triangleIndices) if (index>=vertices.size()) return false;
 
+        const cgltf_size morphCount=std::min<cgltf_size>(
+            source.targets_count,static_cast<cgltf_size>(kMaxMorphTargets));
+        if (source.targets_count>kMaxMorphTargets) {
+            MLOGW("Primitive has %zu morph targets; limiting to %zu",
+                source.targets_count,kMaxMorphTargets);
+        }
+        output->morphTargets.reserve(morphCount);
+        for (cgltf_size targetIndex=0;targetIndex<morphCount;++targetIndex) {
+            MorphTargetData target;
+            const cgltf_morph_target& sourceTarget=source.targets[targetIndex];
+            const cgltf_accessor* positionDelta=nullptr;
+            const cgltf_accessor* normalDelta=nullptr;
+            for (cgltf_size attributeIndex=0;
+                 attributeIndex<sourceTarget.attributes_count;++attributeIndex) {
+                const cgltf_attribute& attribute=sourceTarget.attributes[attributeIndex];
+                if (attribute.type==cgltf_attribute_type_position) positionDelta=attribute.data;
+                else if (attribute.type==cgltf_attribute_type_normal) normalDelta=attribute.data;
+            }
+            if (positionDelta && positionDelta->count==position->count &&
+                UnpackFloats(positionDelta,&target.positions) &&
+                target.positions.size()>=position->count*3) {
+                // Keep POSITION deltas in their glTF accessor order.
+            } else {
+                target.positions.clear();
+            }
+            if (normalDelta && normalDelta->count==position->count &&
+                UnpackFloats(normalDelta,&target.normals) &&
+                target.normals.size()>=position->count*3) {
+                // NORMAL deltas are optional in glTF.
+            } else {
+                target.normals.clear();
+            }
+            output->morphTargets.push_back(std::move(target));
+        }
+        if (!output->morphTargets.empty()) {
+            output->baseVertices=vertices;
+            output->morphedVertices=vertices;
+        }
+
         glGenVertexArrays(1,&output->vao);
         glBindVertexArray(output->vao);
         glGenBuffers(1,&output->vbo);
         glBindBuffer(GL_ARRAY_BUFFER,output->vbo);
         glBufferData(GL_ARRAY_BUFFER,
-            static_cast<GLsizeiptr>(vertices.size()*sizeof(Vertex)),vertices.data(),GL_STATIC_DRAW);
+            static_cast<GLsizeiptr>(vertices.size()*sizeof(Vertex)),vertices.data(),
+            output->morphTargets.empty()?GL_STATIC_DRAW:GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),
             reinterpret_cast<void*>(offsetof(Vertex,position)));
@@ -637,6 +690,29 @@ struct GltfModel::Impl {
             MeshInstance instance;
             instance.nodeIndex=n;
             instance.skinIndex=FindSkinIndex(data,node.skin);
+            if (restMorphWeights.size()<data->nodes_count)
+                restMorphWeights.resize(data->nodes_count);
+            cgltf_size morphWeightCount=node.mesh->weights_count;
+            if (morphWeightCount==0 && node.mesh->primitives_count>0)
+                morphWeightCount=node.mesh->primitives[0].targets_count;
+            morphWeightCount=std::min<cgltf_size>(
+                morphWeightCount,static_cast<cgltf_size>(kMaxMorphTargets));
+            restMorphWeights[n].assign(morphWeightCount,0.0f);
+            const cgltf_float* defaultWeights=nullptr;
+            cgltf_size defaultWeightCount=0;
+            if (node.weights && node.weights_count>0) {
+                defaultWeights=node.weights;
+                defaultWeightCount=node.weights_count;
+            } else if (node.mesh->weights && node.mesh->weights_count>0) {
+                defaultWeights=node.mesh->weights;
+                defaultWeightCount=node.mesh->weights_count;
+            }
+            for (cgltf_size weightIndex=0;
+                 defaultWeights && weightIndex<std::min(morphWeightCount,defaultWeightCount);
+                 ++weightIndex) {
+                const float weight=defaultWeights[weightIndex];
+                restMorphWeights[n][weightIndex]=std::isfinite(weight)?weight:0.0f;
+            }
             if (node.skin && instance.skinIndex!=static_cast<size_t>(-1) &&
                 !skins[instance.skinIndex].joints.empty()) {
                 glGenTextures(1,&instance.jointTexture);
@@ -715,7 +791,9 @@ struct GltfModel::Impl {
             for (cgltf_size c=0;c<animation.channels_count;++c) {
                 const cgltf_animation_channel& source=animation.channels[c];
                 if (!source.sampler || !source.target_node) continue;
-                if (source.target_path!=cgltf_animation_path_type_translation &&
+                const bool isMorph=source.target_path==cgltf_animation_path_type_weights;
+                if (!isMorph &&
+                    source.target_path!=cgltf_animation_path_type_translation &&
                     source.target_path!=cgltf_animation_path_type_rotation &&
                     source.target_path!=cgltf_animation_path_type_scale) continue;
                 const size_t nodeIndex=FindNodeIndex(data,source.target_node);
@@ -725,42 +803,80 @@ struct GltfModel::Impl {
                 channel.nodeIndex=nodeIndex;
                 channel.path=source.target_path;
                 channel.interpolation=source.sampler->interpolation;
-                channel.components=source.sampler->output?
-                    cgltf_num_components(source.sampler->output->type):0;
-                if (channel.components!=3 && channel.components!=4) continue;
+                if (isMorph) {
+                    const cgltf_mesh* mesh=source.target_node->mesh;
+                    if (!mesh) continue;
+                    cgltf_size targetCount=mesh->weights_count;
+                    if (targetCount==0 && mesh->primitives_count>0)
+                        targetCount=mesh->primitives[0].targets_count;
+                    if (targetCount==0 || targetCount>kMaxMorphTargets) {
+                        MLOGW("Skipping morph animation '%s': unsupported target count %zu",
+                            clip.name.c_str(),targetCount);
+                        continue;
+                    }
+                    channel.components=targetCount;
+                } else {
+                    channel.components=source.sampler->output?
+                        cgltf_num_components(source.sampler->output->type):0;
+                    if (channel.components!=3 && channel.components!=4) continue;
+                }
                 if (!UnpackFloats(source.sampler->input,&channel.times) ||
                     !UnpackFloats(source.sampler->output,&channel.values) ||
                     channel.times.empty()) continue;
+                const size_t interpolationFactor=
+                    channel.interpolation==cgltf_interpolation_type_cubic_spline?3u:1u;
+                const size_t expectedValues=channel.times.size()*
+                    static_cast<size_t>(channel.components)*interpolationFactor;
+                if (channel.values.size()!=expectedValues) {
+                    MLOGW("Skipping animation channel '%s': expected %zu values, got %zu",
+                        clip.name.c_str(),expectedValues,channel.values.size());
+                    continue;
+                }
                 clip.start=std::min(clip.start,channel.times.front());
                 clip.end=std::max(clip.end,channel.times.back());
-                nodeHasAnimation[nodeIndex]=true;
-                clip.channels.push_back(std::move(channel));
+                if (isMorph) {
+                    clip.morphChannels.push_back(std::move(channel));
+                } else {
+                    nodeHasAnimation[nodeIndex]=true;
+                    clip.channels.push_back(std::move(channel));
+                }
             }
-            if (!clip.channels.empty() && clip.end>=clip.start) {
-                MLOGI("Animation clip: %s (%.3fs)",clip.name.c_str(),clip.end-clip.start);
+            if ((!clip.channels.empty() || !clip.morphChannels.empty()) && clip.end>=clip.start) {
+                MLOGI("Animation clip: %s (%.3fs, %zu skeletal channels, %zu morph channels)",
+                    clip.name.c_str(),clip.end-clip.start,
+                    clip.channels.size(),clip.morphChannels.size());
                 clips.push_back(std::move(clip));
             }
         }
 
-        if (clips.empty()) {
-            activeClip=static_cast<size_t>(-1);
-            MLOGW("No compatible translation/rotation/scale animation clips found");
-            return true;
-        }
-
         activeClip=FindClip({"idle","stand"});
         if (activeClip==static_cast<size_t>(-1)) {
-            activeClip=0;
-            MLOGW("No clip named Idle/Stand was found; using '%s' as default",
-                clips[activeClip].name.c_str());
+            for (size_t i=0;i<clips.size();++i) {
+                if (!clips[i].channels.empty()) { activeClip=i; break; }
+            }
+            if (activeClip<clips.size()) {
+                MLOGW("No clip named Idle/Stand was found; using '%s' as default",
+                    clips[activeClip].name.c_str());
+            }
         } else {
             MLOGI("Default idle animation: %s",clips[activeClip].name.c_str());
+        }
+
+        activeMorphClip=FindClip({"face","morph","shape","expression"},true);
+        if (activeMorphClip==static_cast<size_t>(-1)) {
+            for (size_t i=0;i<clips.size();++i) {
+                if (!clips[i].morphChannels.empty()) { activeMorphClip=i; break; }
+            }
+        }
+        if (activeMorphClip<clips.size()) {
+            MLOGI("Default morph animation: %s",clips[activeMorphClip].name.c_str());
         }
         return true;
     }
 
-    size_t FindClip(const std::vector<std::string>& needles) const {
+    size_t FindClip(const std::vector<std::string>& needles,bool morph=false) const {
         for (size_t i=0;i<clips.size();++i) {
+            if (morph?clips[i].morphChannels.empty():clips[i].channels.empty()) continue;
             const std::string name=Lower(clips[i].name);
             for (const auto& needle:needles)
                 if (name.find(needle)!=std::string::npos) return i;
@@ -806,7 +922,8 @@ struct GltfModel::Impl {
         return h00*p0+h10*(m0*dt)+h01*p1+h11*(m1*dt);
     }
 
-    void SampleChannel(const AnimationChannelData& channel,float time,Pose* pose) const {
+    void SampleChannel(const AnimationChannelData& channel,float time,Pose* pose,
+                       std::vector<std::vector<float>>* morphWeights) const {
         if (channel.times.empty() || channel.nodeIndex>=restPose.size()) return;
         const size_t keyCount=channel.times.size();
         const size_t components=channel.components;
@@ -824,39 +941,51 @@ struct GltfModel::Impl {
             t=dt>1.0e-8f?(time-channel.times[left])/dt:0.0f;
         }
 
-        std::array<float,4> value{};
         auto readValue=[&](size_t key,size_t cubicSlot,size_t component)->float {
             const size_t offset=(channel.interpolation==cgltf_interpolation_type_cubic_spline?
                 key*3+cubicSlot:key)*components+component;
             return offset<channel.values.size()?channel.values[offset]:0.0f;
         };
+        auto sampleComponent=[&](size_t component)->float {
+            if (left==right || channel.interpolation==cgltf_interpolation_type_step) {
+                const size_t slot=channel.interpolation==cgltf_interpolation_type_cubic_spline?1:0;
+                return readValue(left,slot,component);
+            }
+            if (channel.interpolation==cgltf_interpolation_type_cubic_spline) {
+                return Hermite(
+                    readValue(left,1,component),readValue(left,2,component),
+                    readValue(right,1,component),readValue(right,0,component),t,dt);
+            }
+            const float a=readValue(left,0,component);
+            const float b=readValue(right,0,component);
+            return a+(b-a)*t;
+        };
 
-        if (left==right || channel.interpolation==cgltf_interpolation_type_step) {
-            const size_t slot=channel.interpolation==cgltf_interpolation_type_cubic_spline?1:0;
-            for (size_t c=0;c<components;++c) value[c]=readValue(left,slot,c);
-        } else if (channel.interpolation==cgltf_interpolation_type_cubic_spline) {
+        if (channel.path==cgltf_animation_path_type_weights) {
+            if (!morphWeights || channel.nodeIndex>=morphWeights->size()) return;
+            std::vector<float>& target=(*morphWeights)[channel.nodeIndex];
+            if (target.size()<components) target.resize(components,0.0f);
             for (size_t c=0;c<components;++c) {
-                value[c]=Hermite(
-                    readValue(left,1,c),readValue(left,2,c),
-                    readValue(right,1,c),readValue(right,0,c),t,dt);
+                const float sampled=sampleComponent(c);
+                target[c]=std::isfinite(sampled)?sampled:0.0f;
             }
-        } else {
-            for (size_t c=0;c<components;++c) {
-                const float a=readValue(left,0,c),b=readValue(right,0,c);
-                value[c]=a+(b-a)*t;
-            }
-            if (channel.path==cgltf_animation_path_type_rotation && components==4) {
-                const Quat q=Slerp(
-                    {readValue(left,0,0),readValue(left,0,1),readValue(left,0,2),readValue(left,0,3)},
-                    {readValue(right,0,0),readValue(right,0,1),readValue(right,0,2),readValue(right,0,3)},t);
-                value={q.x,q.y,q.z,q.w};
-            }
+            return;
+        }
+        if (components>4) return;
+        std::array<float,4> value{};
+        for (size_t c=0;c<components;++c) value[c]=sampleComponent(c);
+        if (channel.path==cgltf_animation_path_type_rotation && components==4 &&
+            left!=right && channel.interpolation==cgltf_interpolation_type_linear) {
+            const Quat q=Slerp(
+                {readValue(left,0,0),readValue(left,0,1),readValue(left,0,2),readValue(left,0,3)},
+                {readValue(right,0,0),readValue(right,0,1),readValue(right,0,2),readValue(right,0,3)},t);
+            value={q.x,q.y,q.z,q.w};
         }
 
         Pose& target=pose[channel.nodeIndex];
-        if (channel.path==cgltf_animation_path_type_translation && components>=3)
+        if (channel.path==cgltf_animation_path_type_translation && components==3)
             target.translation={value[0],value[1],value[2]};
-        else if (channel.path==cgltf_animation_path_type_scale && components>=3)
+        else if (channel.path==cgltf_animation_path_type_scale && components==3)
             target.scale={value[0],value[1],value[2]};
         else if (channel.path==cgltf_animation_path_type_rotation && components==4)
             target.rotation=Normalize({value[0],value[1],value[2],value[3]});
@@ -868,6 +997,7 @@ struct GltfModel::Impl {
         SelectAnimationForSpeed();
 
         std::vector<Pose> pose=restPose;
+        std::vector<std::vector<float>> morphWeights=restMorphWeights;
         const bool gestureOverride=gestureClip<clips.size();
         double animationTime=timeSeconds;
         if (gestureOverride) {
@@ -886,7 +1016,22 @@ struct GltfModel::Impl {
                 if (wrapped<0) wrapped+=duration;
                 localTime=clip.start+static_cast<float>(wrapped);
             }
-            for (const auto& channel:clip.channels) SampleChannel(channel,localTime,pose.data());
+            for (const auto& channel:clip.channels)
+                SampleChannel(channel,localTime,pose.data(),&morphWeights);
+            for (const auto& channel:clip.morphChannels)
+                SampleChannel(channel,localTime,pose.data(),&morphWeights);
+        }
+        if (activeMorphClip<clips.size() && activeMorphClip!=clipToPlay) {
+            const AnimationClip& morphClip=clips[activeMorphClip];
+            const float duration=morphClip.end-morphClip.start;
+            float morphTime=morphClip.start;
+            if (duration>1.0e-5f && std::isfinite(timeSeconds)) {
+                double wrapped=std::fmod(std::max(0.0,timeSeconds),static_cast<double>(duration));
+                if (wrapped<0) wrapped+=duration;
+                morphTime=morphClip.start+static_cast<float>(wrapped);
+            }
+            for (const auto& channel:morphClip.morphChannels)
+                SampleChannel(channel,morphTime,pose.data(),&morphWeights);
         }
 
         std::vector<Mat4> local(data->nodes_count);
@@ -911,7 +1056,56 @@ struct GltfModel::Impl {
         };
         for (size_t i=0;i<data->nodes_count;++i) makeWorld(i);
 
-        for (auto& instance:meshes) UpdateJointTexture(instance);
+        for (auto& instance:meshes) {
+            if (instance.nodeIndex<morphWeights.size())
+                ApplyMorphWeights(instance,morphWeights[instance.nodeIndex]);
+            UpdateJointTexture(instance);
+        }
+    }
+
+    void ApplyMorphWeights(MeshInstance& instance,const std::vector<float>& weights) {
+        bool changed=instance.lastAppliedMorphWeights.size()!=weights.size();
+        if (!changed) {
+            for (size_t i=0;i<weights.size();++i) {
+                if (std::fabs(instance.lastAppliedMorphWeights[i]-weights[i])>1.0e-6f) {
+                    changed=true;
+                    break;
+                }
+            }
+        }
+        if (!changed) return;
+        instance.lastAppliedMorphWeights=weights;
+
+        for (auto& primitive:instance.primitives) {
+            if (primitive.morphTargets.empty() || primitive.baseVertices.empty()) continue;
+            primitive.morphedVertices=primitive.baseVertices;
+            std::vector<Vertex>& morphed=primitive.morphedVertices;
+            const size_t targetCount=std::min(weights.size(),primitive.morphTargets.size());
+            for (size_t targetIndex=0;targetIndex<targetCount;++targetIndex) {
+                const float weight=weights[targetIndex];
+                if (!std::isfinite(weight) || std::fabs(weight)<1.0e-7f) continue;
+                const MorphTargetData& target=primitive.morphTargets[targetIndex];
+                for (size_t vertexIndex=0;vertexIndex<morphed.size();++vertexIndex) {
+                    Vertex& vertex=morphed[vertexIndex];
+                    const size_t offset=vertexIndex*3;
+                    if (target.positions.size()>=offset+3) {
+                        vertex.position[0]+=target.positions[offset]*weight;
+                        vertex.position[1]+=target.positions[offset+1]*weight;
+                        vertex.position[2]+=target.positions[offset+2]*weight;
+                    }
+                    if (target.normals.size()>=offset+3) {
+                        vertex.normal[0]+=target.normals[offset]*weight;
+                        vertex.normal[1]+=target.normals[offset+1]*weight;
+                        vertex.normal[2]+=target.normals[offset+2]*weight;
+                    }
+                }
+            }
+            // Upload base vertices as well when all weights return to zero.
+            glBindBuffer(GL_ARRAY_BUFFER,primitive.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER,0,
+                static_cast<GLsizeiptr>(morphed.size()*sizeof(Vertex)),morphed.data());
+        }
+        glBindBuffer(GL_ARRAY_BUFFER,0);
     }
 
     void UpdateJointTexture(MeshInstance& instance) {
@@ -1061,8 +1255,10 @@ struct GltfModel::Impl {
         data=nullptr;
         program=whiteTexture=0;
         meshes.clear(); skins.clear(); clips.clear();
-        restPose.clear(); restLocalMatrices.clear(); worldMatrices.clear(); nodeHasAnimation.clear();
+        restPose.clear(); restMorphWeights.clear();
+        restLocalMatrices.clear(); worldMatrices.clear(); nodeHasAnimation.clear();
         activeClip=static_cast<size_t>(-1);
+        activeMorphClip=static_cast<size_t>(-1);
         gestureClip=static_cast<size_t>(-1);
         activeGesture="neutral";
         gestureStartTime=std::numeric_limits<double>::quiet_NaN();

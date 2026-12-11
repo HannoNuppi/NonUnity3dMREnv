@@ -94,8 +94,11 @@ full character. The model is placed on the virtual floor in front of the user.
 - Base-colour albedo textures are supported; normal, metallic/roughness,
   emissive and advanced Fortnite material graphs are not reproduced yet.
 - Draco-compressed primitives are skipped. Export without Draco compression.
-- Morph-target / shape-key animation, cloth simulation, physics, facial-control
-  systems and proprietary Fortnite runtime features are not implemented.
+- glTF morph targets for POSITION/NORMAL deltas, node/mesh default weights, and
+  LINEAR, STEP or CUBICSPLINE weight animation are supported (up to 256 targets
+  per primitive). The first morph-animation clip is layered with the selected
+  skeletal clip; independent morph-clip selection is not exposed yet.
+- Cloth simulation, physics and proprietary Fortnite runtime features are not implemented.
 - Walk/run clip selection is present in the model controller, but character
   locomotion and hand-driven character movement are not yet connected.
 - The Quest folder picker imports GLB/glTF files and their supported external buffers/textures into app-specific storage; restart after importing.
