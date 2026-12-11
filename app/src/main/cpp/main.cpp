@@ -556,6 +556,7 @@ private:
         int lastDirection{0};
         int reversals{0};
         XrTime lastMotionTime{0};
+        XrTime waveUntil{0};
         bool initialized{false};
     };
 
@@ -584,6 +585,8 @@ private:
         const std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT>& joints,
         size_t side,XrTime time,bool pinch) {
         if (pinch) return "pinch";
+        WaveTrackerState& wave=waveStates_[side];
+        if (time<wave.waveUntil) return "wave";
         const bool index=FingerExtended(joints,XR_HAND_JOINT_INDEX_PROXIMAL_EXT,XR_HAND_JOINT_INDEX_TIP_EXT);
         const bool middle=FingerExtended(joints,XR_HAND_JOINT_MIDDLE_PROXIMAL_EXT,XR_HAND_JOINT_MIDDLE_TIP_EXT);
         const bool ring=FingerExtended(joints,XR_HAND_JOINT_RING_PROXIMAL_EXT,XR_HAND_JOINT_RING_TIP_EXT);
@@ -594,7 +597,6 @@ private:
         if (index&&!middle&&!ring&&!little) return "point";
         const bool openPalm=index&&middle&&ring&&little;
         if (openPalm && JointPositionValid(joints[XR_HAND_JOINT_PALM_EXT])) {
-            WaveTrackerState& wave=waveStates_[side];
             const float x=joints[XR_HAND_JOINT_PALM_EXT].pose.position.x;
             if (!wave.initialized) {
                 wave.lastX=x;
@@ -622,12 +624,12 @@ private:
                 wave.reversals=0;
                 wave.lastDirection=0;
                 wave.lastMotionTime=time;
+                wave.waveUntil=time+750000000LL;
                 return "wave";
             }
             return "open_palm";
         }
 
-        WaveTrackerState& wave=waveStates_[side];
         if (time-wave.lastMotionTime>850000000LL) {
             wave.reversals=0;
             wave.lastDirection=0;
