@@ -197,8 +197,7 @@ glTF-Animationsclips exportiert sein.
    separaten manuellen Textchat nutzen möchtest und Ollama bewusst für
    Verbindungen aus deinem privaten LAN konfiguriert hast.
 
-Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher der RTX 5060
-Ti für Qwen frei bleibt. Whisper läuft standardmäßig mit CPU-int8. Für die Sprachausgabe wird zunächst
+Whisper läuft standardmäßig mit CPU-int8, damit der Grafikspeicher für Qwen frei bleibt. Für die Sprachausgabe wird zunächst
 VoxCPM2 mit einer festen deutschen Voice-Design-Beschreibung verwendet; der
 Voice-Worker lädt es erst beim Sprechen in den GPU-Speicher. Da die RTX 5060 Ti
 16 GB VRAM hat und parallel auch qwen3.5:9b verwendet wird, entlädt die Brücke
