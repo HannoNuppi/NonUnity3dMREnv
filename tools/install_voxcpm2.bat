@@ -57,7 +57,7 @@ if errorlevel 1 goto :failed
 
 echo.
 echo [OK] VoxCPM2 ist installiert und das Modell wurde heruntergeladen.
-echo Starte jetzt tools\start_voice_ai.bat. Der VoxCPM2-Worker
+echo Starte jetzt start_voice_ai.bat. Der VoxCPM2-Worker
 echo wird dann automatisch mit der Voice-Bruecke gestartet.
 pause
 exit /b 0
