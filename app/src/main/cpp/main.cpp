@@ -52,6 +52,11 @@ Mat4 Mul(const Mat4& a, const Mat4& b) {
 Mat4 Translate(float x,float y,float z) {
     Mat4 m=Identity(); m.v[12]=x; m.v[13]=y; m.v[14]=z; return m;
 }
+Mat4 Scaling(float x,float y,float z) {
+    Mat4 m{};
+    m.v[0]=x; m.v[5]=y; m.v[10]=z; m.v[15]=1.0f;
+    return m;
+}
 Mat4 RotateY(float a) {
     Mat4 m=Identity(); const float c=std::cos(a), s=std::sin(a);
     m.v[0]=c; m.v[2]=-s; m.v[8]=s; m.v[10]=c; return m;
