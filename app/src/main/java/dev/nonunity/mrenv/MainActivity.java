@@ -63,6 +63,18 @@ public final class MainActivity extends NativeActivity {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 
+    public void onNativeMenuAction(int action) {
+        runOnUiThread(() -> {
+            if (action == 1) {
+                showModelSelectorDialog();
+            } else if (action == 2) {
+                pickModelFolder();
+            } else if (action == 3) {
+                showServerAddressDialog();
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -337,6 +349,163 @@ public final class MainActivity extends NativeActivity {
 
     private String profileValue(String key, String fallback) {
         return prefs().getString(profilePrefix() + key, fallback);
+    }
+
+    private void showModelSelectorDialog() {
+        String endpoint = prefs().getString("ai_endpoint", "").trim();
+        if (endpoint.isEmpty()) {
+            showMessage("KI-Server fehlt", "Bitte zuerst unter IP PORT die Adresse deines lokalen KI-Servers eintragen.");
+            return;
+        }
+
+        ProgressDialog progress = new ProgressDialog(this);
+        progress.setMessage("Verfügbare KI-Modelle werden geladen …");
+        progress.setIndeterminate(true);
+        progress.setCancelable(true);
+        progress.show();
+
+        new Thread(() -> {
+            try {
+                ArrayList<String> models = fetchAvailableModels();
+                runOnUiThread(() -> {
+                    if (progress.isShowing()) progress.dismiss();
+                    if (models.isEmpty()) {
+                        showMessage("Keine Modelle gefunden", "Der Server hat unter /v1/models keine Modell-IDs zurückgegeben.");
+                        return;
+                    }
+                    String selected = profileValue("model", "");
+                    int selectedIndex = models.indexOf(selected);
+                    String[] choices = models.toArray(new String[0]);
+                    new AlertDialog.Builder(this)
+                        .setTitle("KI-Modell auswählen")
+                        .setSingleChoiceItems(choices, selectedIndex, (dialog, which) -> {
+                            String modelId = choices[which];
+                            prefs().edit().putString(profilePrefix() + "model", modelId).apply();
+                            chatHistory.clear();
+                            dialog.dismiss();
+                            Toast.makeText(this, "KI-Modell: " + modelId, Toast.LENGTH_SHORT).show();
+                        })
+                        .setNegativeButton("Schließen", null)
+                        .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (progress.isShowing()) progress.dismiss();
+                    showMessage("Modellliste konnte nicht geladen werden", e.getMessage());
+                });
+            }
+        }, "model-selector").start();
+    }
+
+    private ArrayList<String> fetchAvailableModels() throws Exception {
+        String endpoint = prefs().getString("ai_endpoint", "").trim();
+        if (endpoint.isEmpty()) throw new IOException("Es ist keine KI-Serveradresse gespeichert.");
+        normalizeChatUrl(endpoint);
+
+        String base = endpoint.replaceAll("/+$", "");
+        if (base.endsWith("/v1/chat/completions")) {
+            base = base.substring(0, base.length() - "/v1/chat/completions".length());
+        } else if (base.endsWith("/chat/completions")) {
+            base = base.substring(0, base.length() - "/chat/completions".length());
+        }
+        String modelsUrl = base.endsWith("/v1") ? base + "/models" : base + "/v1/models";
+
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection)new URL(modelsUrl).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(15000);
+            connection.setRequestProperty("Accept", "application/json");
+            String token = prefs().getString("ai_token", "");
+            if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+
+            int status = connection.getResponseCode();
+            InputStream responseStream = status >= 200 && status < 300
+                ? connection.getInputStream() : connection.getErrorStream();
+            String responseText = readResponse(responseStream);
+            if (status < 200 || status >= 300) {
+                throw new IOException("HTTP " + status + ": " + responseText);
+            }
+
+            JSONObject response = new JSONObject(responseText);
+            ArrayList<String> models = new ArrayList<>();
+            JSONArray data = response.optJSONArray("data");
+            if (data != null) {
+                for (int i = 0; i < data.length(); i++) {
+                    String id = data.optJSONObject(i) == null ? "" : data.optJSONObject(i).optString("id", "").trim();
+                    if (!id.isEmpty() && !models.contains(id)) models.add(id);
+                }
+            }
+            JSONArray ollamaModels = response.optJSONArray("models");
+            if (ollamaModels != null) {
+                for (int i = 0; i < ollamaModels.length(); i++) {
+                    JSONObject item = ollamaModels.optJSONObject(i);
+                    String id = item == null ? "" : item.optString("name", item.optString("model", "")).trim();
+                    if (!id.isEmpty() && !models.contains(id)) models.add(id);
+                }
+            }
+            return models;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void showServerAddressDialog() {
+        String current = prefs().getString("ai_endpoint", "").trim();
+        String hostValue = "";
+        String portValue = "1234";
+        try {
+            URI uri = new URI(current);
+            if (uri.getHost() != null) hostValue = uri.getHost();
+            if (uri.getPort() > 0) portValue = Integer.toString(uri.getPort());
+        } catch (Exception ignored) { }
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+        EditText host = addField(form, "IP-Adresse / Hostname", "z. B. 192.168.2.165", hostValue,
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 1);
+        EditText port = addField(form, "Port", "z. B. 1234", portValue,
+            InputType.TYPE_CLASS_NUMBER, 1);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("KI-Server: IP und Port")
+            .setMessage("Die Adresse wird lokal auf der Quest gespeichert.")
+            .setView(form)
+            .setPositiveButton("Speichern", null)
+            .setNegativeButton("Abbrechen", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String hostText = host.getText().toString().trim();
+            String portText = port.getText().toString().trim();
+            if (hostText.isEmpty()) {
+                host.setError("Bitte IP oder Hostname eingeben.");
+                return;
+            }
+            final int portNumber;
+            try {
+                portNumber = Integer.parseInt(portText);
+                if (portNumber < 1 || portNumber > 65535) throw new NumberFormatException();
+            } catch (NumberFormatException e) {
+                port.setError("Port muss zwischen 1 und 65535 liegen.");
+                return;
+            }
+
+            String candidate = "http://" + hostText + ":" + portNumber;
+            try {
+                normalizeChatUrl(candidate);
+            } catch (Exception e) {
+                showMessage("Serveradresse ungültig", e.getMessage());
+                return;
+            }
+            prefs().edit().putString("ai_endpoint", candidate).apply();
+            chatHistory.clear();
+            dialog.dismiss();
+            Toast.makeText(this, "KI-Serveradresse gespeichert.", Toast.LENGTH_SHORT).show();
+        }));
+        dialog.show();
     }
 
     private void showAiSettingsDialog() {
