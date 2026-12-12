@@ -106,18 +106,28 @@ full character. The model is placed on the virtual floor in front of the user.
 - Room-mesh occlusion, spatial anchors and a full scene editor are still future
   work.
 
-## Automatic APK builds
+## Automatic APK builds and GitHub pre-releases
 
 Every push to `main`, pull request targeting `main`, or manual workflow
 dispatch starts the **Build Quest APK** workflow.
 
-1. Open the repository's **Actions** tab.
-2. Select the latest **Build Quest APK** run.
-3. Download the `NonUnity3dMREnv-debug` artifact.
-4. Extract the ZIP to get `app-debug.apk`.
+After a successful build from `main` (push or manual dispatch), the workflow
+automatically creates a GitHub **pre-release** and attaches
+`app-debug.apk`. Each release uses a unique tag containing the workflow run
+number, run attempt and short commit SHA. Pull-request builds only create a
+temporary Actions artifact; they never publish a release.
+
+To download the latest test APK:
+
+1. Open the repository's **Releases** section.
+2. Open the newest release marked **Pre-release**.
+3. Download `app-debug.apk) from its assets.
+
+The workflow also keeps a downloadable Actions artifact for 14 days. The APK is
+an unsigned debug build intended for testing, not a Play Store release.
 
 The workflow installs the Android SDK, NDK, CMake and Gradle itself. No signing
-secret is required for the debug APK.
+secret is required.
 
 ## Local build
 
