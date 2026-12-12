@@ -38,11 +38,11 @@ jobs:
           packages: platform-tools
       - name: Install Android build tools
         run: |
-          sdkmanager --install \\
-            "platform-tools" \\
-            "platforms;android-35" \\
-            "build-tools;35.0.0" \\
-            "ndk;27.2.12479018" \\
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
             "cmake;3.22.1"
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
@@ -76,9 +76,9 @@ jobs:
           set -euo pipefail
           short_sha="${GITHUB_SHA:0:7}"
           tag="prerelease-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${short_sha}"
-          gh release create "$tag" "release-assets/app-debug.apk" \\
-            --repo "$GITHUB_REPOSITORY" \\
-            --title "Quest APK Pre-release ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT} (${short_sha})" \\
-            --notes "Automatically built from main commit ${GITHUB_SHA}. Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Unsigned debug APK for testing." \\
-            --prerelease \\
+          gh release create "$tag" "release-assets/app-debug.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Quest APK Pre-release ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT} (${short_sha})" \
+            --notes "Automatically built from main commit ${GITHUB_SHA}. Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Unsigned debug APK for testing." \
+            --prerelease \
             --target "$GITHUB_SHA"

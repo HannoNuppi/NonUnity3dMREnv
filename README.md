@@ -121,7 +121,7 @@ To download the latest test APK:
 
 1. Open the repository's **Releases** section.
 2. Open the newest release marked **Pre-release**.
-3. Download `app-debug.apk) from its assets.
+3. Download `app-debug.apk` from its assets.
 
 The workflow also keeps a downloadable Actions artifact for 14 days. The APK is
 an unsigned debug build intended for testing, not a Play Store release.
