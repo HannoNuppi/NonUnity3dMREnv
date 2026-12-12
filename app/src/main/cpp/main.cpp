@@ -21,6 +21,7 @@
 #include <iomanip>
 #include <mutex>
 #include <sstream>
+#include <fstream>
 #include <cctype>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -65,6 +66,21 @@ Mat4 QuatMatrix(const XrQuaternionf& q) {
     m.v[8]=2*(xz+wy); m.v[9]=2*(yz-wx); m.v[10]=1-2*(xx+yy);
     return m;
 }
+XrVector3f RotateVector(const XrQuaternionf& q,const XrVector3f& v) {
+    const XrVector3f u{q.x,q.y,q.z};
+    const float dotUV=u.x*v.x+u.y*v.y+u.z*v.z;
+    const float dotUU=u.x*u.x+u.y*u.y+u.z*u.z;
+    const XrVector3f cross{
+        u.y*v.z-u.z*v.y,
+        u.z*v.x-u.x*v.z,
+        u.x*v.y-u.y*v.x
+    };
+    return {
+        2.0f*dotUV*u.x+(q.w*q.w-dotUU)*v.x+2.0f*q.w*cross.x,
+        2.0f*dotUV*u.y+(q.w*q.w-dotUU)*v.y+2.0f*q.w*cross.y,
+        2.0f*dotUV*u.z+(q.w*q.w-dotUU)*v.z+2.0f*q.w*cross.z
+    };
+}
 Mat4 View(const XrPosef& p) {
     XrQuaternionf q{-p.orientation.x,-p.orientation.y,-p.orientation.z,p.orientation.w};
     return Mul(QuatMatrix(q),Translate(-p.position.x,-p.position.y,-p.position.z));
@@ -108,6 +124,7 @@ public:
     bool Init() {
         if (!InitEgl() || !InitInstance() || !InitSession() ||
             !InitSwapchains() || !InitRenderer()) return false;
+        LoadSettings();
         LoadFirstModel();
         return true;
     }
@@ -157,7 +174,11 @@ public:
             XrViewState vs{XR_TYPE_VIEW_STATE}; uint32_t count=0;
             r=xrLocateViews(session_,&li,&vs,kEyes,&count,views.data());
             if (XR_SUCCEEDED(r) && count==kEyes) {
-                UpdateHands(fs.predictedDisplayTime);
+                XrPosef headPose=views[0].pose;
+                headPose.position.x=(views[0].pose.position.x+views[1].pose.position.x)*0.5f;
+                headPose.position.y=(views[0].pose.position.y+views[1].pose.position.y)*0.5f;
+                headPose.position.z=(views[0].pose.position.z+views[1].pose.position.z)*0.5f;
+                UpdateHands(fs.predictedDisplayTime,headPose);
                 rendered=RenderEyes(views,pv,fs.predictedDisplayTime);
             }
         }
@@ -203,8 +224,9 @@ public:
             if (s.handle!=XR_NULL_HANDLE) xrDestroySwapchain(s.handle);
         }
         if (cubeVbo_) glDeleteBuffers(1,&cubeVbo_);
-        if (gridVbo_) glDeleteBuffers(1,&gridVbo_);
         if (handVbo_) glDeleteBuffers(1,&handVbo_);
+        if (uiQuadVbo_) glDeleteBuffers(1,&uiQuadVbo_);
+        if (uiTextVbo_) glDeleteBuffers(1,&uiTextVbo_);
         if (program_) glDeleteProgram(program_);
         if (space_!=XR_NULL_HANDLE) xrDestroySpace(space_);
         if (session_!=XR_NULL_HANDLE) {
@@ -424,18 +446,16 @@ private:
             -.18f,.18f,.18f, .18f,.18f,.18f, .18f,.18f,-.18f, -.18f,.18f,.18f, .18f,.18f,-.18f, -.18f,.18f,-.18f,
             -.18f,-.18f,-.18f, .18f,-.18f,-.18f, .18f,-.18f,.18f, -.18f,-.18f,-.18f, .18f,-.18f,.18f, -.18f,-.18f,.18f
         };
-        std::vector<float> grid;
-        for (int i=-8;i<=8;++i) {
-            const float p=(float)i*.25f;
-            grid.insert(grid.end(),{p,.004f,-2.f,p,.004f,2.f});
-            grid.insert(grid.end(),{-2.f,.004f,p,2.f,.004f,p});
-        }
+        const float uiQuad[]={
+            -0.5f,-0.5f,0.0f, 0.5f,-0.5f,0.0f, 0.5f,0.5f,0.0f,
+            -0.5f,-0.5f,0.0f, 0.5f,0.5f,0.0f, -0.5f,0.5f,0.0f
+        };
         glGenBuffers(1,&cubeVbo_); glBindBuffer(GL_ARRAY_BUFFER,cubeVbo_);
         glBufferData(GL_ARRAY_BUFFER,sizeof(cube),cube,GL_STATIC_DRAW);
-        glGenBuffers(1,&gridVbo_); glBindBuffer(GL_ARRAY_BUFFER,gridVbo_);
-        glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(grid.size()*sizeof(float)),grid.data(),GL_STATIC_DRAW);
-        gridCount_=(GLsizei)(grid.size()/3);
-        glGenBuffers(1,&handVbo_); glBindBuffer(GL_ARRAY_BUFFER,0);
+        glGenBuffers(1,&handVbo_);
+        glGenBuffers(1,&uiQuadVbo_); glBindBuffer(GL_ARRAY_BUFFER,uiQuadVbo_);
+        glBufferData(GL_ARRAY_BUFFER,sizeof(uiQuad),uiQuad,GL_STATIC_DRAW);
+        glGenBuffers(1,&uiTextVbo_); glBindBuffer(GL_ARRAY_BUFFER,0);
         return true;
     }
 
@@ -638,12 +658,24 @@ private:
         return "neutral";
     }
 
-    void UpdateHands(XrTime time) {
+    void UpdateHands(XrTime time,const XrPosef& headPose) {
         points_.clear();
+        const XrVector3f panelOffset=RotateVector(headPose.orientation,{0.0f,-0.055f,-0.72f});
+        panelPosition_={
+            headPose.position.x+panelOffset.x,
+            headPose.position.y+panelOffset.y,
+            headPose.position.z+panelOffset.z
+        };
+        panelOrientation_=headPose.orientation;
+        panelTransform_=Mul(
+            Translate(panelPosition_.x,panelPosition_.y,panelPosition_.z),
+            QuatMatrix(panelOrientation_));
         std::ostringstream state;
         state << std::fixed << std::setprecision(3) << "{\"hands\":[";
         bool firstHand=true;
         std::string leftGesture="neutral",rightGesture="neutral";
+        bool leftPinch=false,rightPinch=false,rightPointerValid=false;
+        XrVector3f rightIndexTip{};
         if (locateHand_) {
             const std::array<const char*,2> names{"left","right"};
             for (size_t side=0;side<trackers_.size();++side) {
@@ -669,6 +701,13 @@ private:
                 const float dy=thumb.pose.position.y-index.pose.position.y;
                 const float dz=thumb.pose.position.z-index.pose.position.z;
                 const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
+                if (side==0) {
+                    leftPinch=pinch;
+                } else {
+                    rightPinch=pinch;
+                    rightPointerValid=(index.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)!=0;
+                    if (rightPointerValid) rightIndexTip=index.pose.position;
+                }
                 const std::string gesture=ClassifyGesture(joints,side,time,pinch);
                 if (side==0) leftGesture=gesture; else rightGesture=gesture;
                 if(!firstHand)state<<",";
@@ -685,6 +724,7 @@ private:
                 state<<"]}";
             }
         }
+        UpdateMenuInteraction(time,leftPinch,rightPinch,rightPointerValid,rightIndexTip);
         const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
         model_.SetGesture(activeGesture);
         state<<"],\"active_gesture\":\"" << activeGesture << "\"}";
@@ -693,13 +733,166 @@ private:
             gHandStateJson=state.str();
         }
     }
+    void LoadSettings() {
+        if (!app_ || !app_->activity || !app_->activity->internalDataPath) return;
+        const std::string path=std::string(app_->activity->internalDataPath)+"/mrenv_settings.ini";
+        std::ifstream input(path);
+        std::string key;
+        int value=1;
+        while (input>>key>>value) {
+            if (key=="show_hand_points") showHandPoints_=value!=0;
+        }
+    }
+
+    void SaveSettings() const {
+        if (!app_ || !app_->activity || !app_->activity->internalDataPath) return;
+        const std::string path=std::string(app_->activity->internalDataPath)+"/mrenv_settings.ini";
+        std::ofstream output(path,std::ios::trunc);
+        if (!output) {
+            LOGE("Could not save settings to %s",path.c_str());
+            return;
+        }
+        output<<"show_hand_points "<<(showHandPoints_?1:0)<<"\\n";
+    }
+
+    void UpdateMenuInteraction(XrTime time,bool leftPinch,bool rightPinch,
+                               bool rightPointerValid,const XrVector3f& rightIndexTip) {
+        if (leftPinch) {
+            if (!leftPinchTracking_) {
+                leftPinchTracking_=true;
+                leftPinchStart_=time;
+            }
+            if (!leftMenuToggleLatched_ && time-leftPinchStart_>=700000000LL) {
+                settingsOpen_=!settingsOpen_;
+                leftMenuToggleLatched_=true;
+                pointerVisible_=false;
+            }
+        } else {
+            leftPinchTracking_=false;
+            leftMenuToggleLatched_=false;
+            leftPinchStart_=0;
+        }
+
+        pointerVisible_=false;
+        if (settingsOpen_ && rightPointerValid) {
+            const XrVector3f delta{
+                rightIndexTip.x-panelPosition_.x,
+                rightIndexTip.y-panelPosition_.y,
+                rightIndexTip.z-panelPosition_.z
+            };
+            const XrQuaternionf inverse{
+                -panelOrientation_.x,-panelOrientation_.y,
+                -panelOrientation_.z,panelOrientation_.w
+            };
+            pointerLocal_=RotateVector(inverse,delta);
+            pointerVisible_=pointerLocal_.z>0.015f && pointerLocal_.z<0.40f &&
+                std::fabs(pointerLocal_.x)<0.36f && std::fabs(pointerLocal_.y)<0.21f;
+        }
+        const bool overToggle=pointerVisible_ &&
+            pointerLocal_.x>=-0.31f && pointerLocal_.x<=0.31f &&
+            pointerLocal_.y>=-0.055f && pointerLocal_.y<=0.045f;
+        if (settingsOpen_ && rightPinch && !previousRightPinch_ && overToggle) {
+            showHandPoints_=!showHandPoints_;
+            SaveSettings();
+        }
+        previousRightPinch_=rightPinch;
+    }
+
+    static std::array<uint8_t,7> GlyphRows(char character) {
+        switch (character) {
+            case 'A': return {14,17,17,31,17,17,17};
+            case 'B': return {30,17,17,30,17,17,30};
+            case 'C': return {14,17,16,16,16,17,14};
+            case 'D': return {30,17,17,17,17,17,30};
+            case 'E': return {31,16,16,30,16,16,31};
+            case 'F': return {31,16,16,30,16,16,16};
+            case 'G': return {14,17,16,23,17,17,15};
+            case 'H': return {17,17,17,31,17,17,17};
+            case 'I': return {14,4,4,4,4,4,14};
+            case 'K': return {17,18,20,24,20,18,17};
+            case 'L': return {16,16,16,16,16,16,31};
+            case 'M': return {17,27,21,21,17,17,17};
+            case 'N': return {17,25,21,19,17,17,17};
+            case 'O': return {14,17,17,17,17,17,14};
+            case 'P': return {30,17,17,30,16,16,16};
+            case 'S': return {15,16,16,14,1,1,30};
+            case 'T': return {31,4,4,4,4,4,4};
+            case 'U': return {17,17,17,17,17,17,14};
+            case 'E': return {31,16,16,30,16,16,31};
+            case '=': return {0,0,31,0,31,0,0};
+            default: return {0,0,0,0,0,0,0};
+        }
+    }
+
+    void DrawPanelRect(const Mat4& vp,float x,float y,float width,float height,
+                       float z,const std::array<float,4>& color) {
+        const Mat4 model=Mul(panelTransform_,Mul(Translate(x,y,z),Scaling(width,height,1.0f)));
+        const Mat4 mvp=Mul(vp,model);
+        glBindBuffer(GL_ARRAY_BUFFER,uiQuadVbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
+        glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,mvp.v.data());
+        glUniform4f(colorLoc_,color[0],color[1],color[2],color[3]);
+        glDrawArrays(GL_TRIANGLES,0,6);
+    }
+
+    void DrawPanelText(const Mat4& vp,const std::string& value,float x,float y,
+                       float cellSize,const std::array<float,4>& color) {
+        std::vector<float> vertices;
+        float cursor=x;
+        for (const char raw:value) {
+            const char character=static_cast<char>(std::toupper(static_cast<unsigned char>(raw)));
+            const auto glyph=GlyphRows(character);
+            for (size_t row=0;row<7;++row) for (size_t column=0;column<5;++column) {
+                if ((glyph[row]&(1u<<(4u-column)))==0) continue;
+                vertices.insert(vertices.end(),{
+                    cursor+static_cast<float>(column)*cellSize,
+                    y+static_cast<float>(6u-row)*cellSize,0.014f
+                });
+            }
+            cursor+=6.0f*cellSize;
+        }
+        if (vertices.empty()) return;
+        const Mat4 mvp=Mul(vp,panelTransform_);
+        glBindBuffer(GL_ARRAY_BUFFER,uiTextVbo_);
+        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(vertices.size()*sizeof(float)),
+                     vertices.data(),GL_DYNAMIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
+        glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,mvp.v.data());
+        glUniform4f(colorLoc_,color[0],color[1],color[2],color[3]);
+        glDrawArrays(GL_POINTS,0,static_cast<GLsizei>(vertices.size()/3));
+    }
+
+    void DrawSettingsMenu(const Mat4& vp) {
+        if (!settingsOpen_) return;
+        const std::array<float,4> background{0.018f,0.030f,0.050f,0.92f};
+        const std::array<float,4> header{0.035f,0.20f,0.29f,0.98f};
+        const std::array<float,4> row{0.075f,0.095f,0.12f,0.98f};
+        const std::array<float,4> hover{0.12f,0.18f,0.22f,0.98f};
+        const std::array<float,4> enabled{0.08f,0.48f,0.25f,1.0f};
+        const std::array<float,4> disabled{0.32f,0.34f,0.37f,1.0f};
+        const std::array<float,4> text{0.92f,0.96f,1.0f,1.0f};
+        const bool overToggle=pointerVisible_ &&
+            pointerLocal_.x>=-0.31f && pointerLocal_.x<=0.31f &&
+            pointerLocal_.y>=-0.055f && pointerLocal_.y<=0.045f;
+        DrawPanelRect(vp,0.0f,0.0f,0.72f,0.40f,0.0f,background);
+        DrawPanelRect(vp,0.0f,0.135f,0.69f,0.075f,0.004f,header);
+        DrawPanelRect(vp,0.0f,-0.005f,0.66f,0.095f,0.004f,overToggle?hover:row);
+        DrawPanelRect(vp,0.245f,-0.005f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
+        DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.115f,0.0046f,text);
+        DrawPanelText(vp,"HANDPUNKTE",-0.29f,-0.020f,0.0048f,text);
+        DrawPanelText(vp,showHandPoints_?"AN":"AUS",0.216f,-0.020f,0.0040f,text);
+        DrawPanelText(vp,"LINKS PINCH = MENUE",-0.245f,-0.155f,0.0032f,
+                      {0.62f,0.73f,0.82f,1.0f});
+        if (pointerVisible_)
+            DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,
+                          {1.0f,0.94f,0.45f,1.0f});
+    }
+
     void Draw(const Mat4& vp,XrTime time) {
         glUseProgram(program_); glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        glBindBuffer(GL_ARRAY_BUFFER,gridVbo_);
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
-        glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,vp.v.data());
-        glUniform4f(colorLoc_,.12f,.78f,1.f,.48f); glDrawArrays(GL_LINES,0,gridCount_);
 
         if (model_.IsLoaded()) {
             model_.Draw(vp.v.data(),static_cast<double>(time)*1.0e-9);
@@ -708,20 +901,27 @@ private:
             Mat4 model=Mul(Translate(0.f,1.15f,-1.35f),RotateY(seconds*.45f));
             Mat4 mvp=Mul(vp,model);
             glBindBuffer(GL_ARRAY_BUFFER,cubeVbo_);
+            glEnableVertexAttribArray(0);
             glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
             glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,mvp.v.data());
             glUniform4f(colorLoc_,.08f,.72f,1.f,1.f);
             glDrawArrays(GL_TRIANGLES,0,36);
         }
 
-        if (!points_.empty()) {
+        glUseProgram(program_);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        if (showHandPoints_ && !points_.empty()) {
             glBindBuffer(GL_ARRAY_BUFFER,handVbo_);
             glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(points_.size()*sizeof(float)),points_.data(),GL_DYNAMIC_DRAW);
+            glEnableVertexAttribArray(0);
             glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
             glUniformMatrix4fv(mvpLoc_,1,GL_FALSE,vp.v.data());
             glUniform4f(colorLoc_,1.f,.82f,.20f,.95f);
             glDrawArrays(GL_POINTS,0,(GLsizei)(points_.size()/3));
         }
+        DrawSettingsMenu(vp);
         glDisableVertexAttribArray(0); glDisable(GL_BLEND); glBindBuffer(GL_ARRAY_BUFFER,0); glUseProgram(0);
     }
     bool RenderEyes(const std::array<XrView,kEyes>& views,
@@ -777,9 +977,18 @@ private:
     XrSession session_{XR_NULL_HANDLE}; XrSpace space_{XR_NULL_HANDLE};
     bool running_{false},hasPassthrough_{false},hasHands_{false};
     std::array<EyeSwapchain,kEyes> swaps_{};
-    GLuint program_{0},cubeVbo_{0},gridVbo_{0},handVbo_{0};
-    GLint mvpLoc_{-1},colorLoc_{-1}; GLsizei gridCount_{0};
+    GLuint program_{0},cubeVbo_{0},handVbo_{0},uiQuadVbo_{0},uiTextVbo_{0};
+    GLint mvpLoc_{-1},colorLoc_{-1};
     std::vector<float> points_;
+    bool showHandPoints_{true};
+    bool settingsOpen_{true};
+    bool leftPinchTracking_{false},leftMenuToggleLatched_{false},previousRightPinch_{false};
+    bool pointerVisible_{false};
+    XrTime leftPinchStart_{0};
+    XrVector3f panelPosition_{};
+    XrQuaternionf panelOrientation_{0,0,0,1};
+    XrVector3f pointerLocal_{};
+    Mat4 panelTransform_{Identity()};
     XrPassthroughFB passthrough_{XR_NULL_HANDLE};
     XrPassthroughLayerFB passLayer_{XR_NULL_HANDLE};
     PFN_xrCreatePassthroughFB createPass_{nullptr};

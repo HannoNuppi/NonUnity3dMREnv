@@ -7,8 +7,9 @@ OpenXR and OpenGL ES.
 
 - Native Android NativeActivity application; no Unity or Unreal runtime.
 - OpenXR stereo rendering and Meta Quest passthrough.
-- 3D test cube and floor reference grid when no user model is present.
-- Optional left/right hand-joint tracking.
+- 3D test cube when no user model is present; no blue floor reference grid.
+- Optional left/right hand-joint tracking with configurable orange joint markers.
+- In-world hand-tracked settings panel (left-hand hold-pinch to open/close; right-hand point and pinch to toggle markers).
 - Native glTF 2.0 / GLB importer for Blender exports.
 - Skeletal vertex skinning (JOINTS_0 / WEIGHTS_0) and named animation clips.
 - Automatic default Idle/Stand animation selection and looping.
@@ -44,6 +45,18 @@ private model directory is still:
 
 The importer scans subfolders as well, so external glTF buffers and textures
 remain beside their original model-relative paths.
+
+## In-app hand-tracked settings menu
+
+The MR view opens with a small settings panel in front of the user. It can be
+shown or hidden by holding a pinch with the **left hand** for about 0.7 seconds.
+With the panel open, point the **right index fingertip** at the Handpunkte row
+and pinch to toggle the orange hand-joint markers. The marker preference is
+stored in the app's private internal storage and survives restarts.
+
+The blue floor reference grid is no longer rendered. The Quest system Guardian
+is not disabled or bypassed by this app; its safety boundary remains controlled
+by Horizon OS and the headset settings.
 
 ## Connect a skin to a local AI
 
