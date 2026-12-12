@@ -752,7 +752,7 @@ private:
             LOGE("Could not save settings to %s",path.c_str());
             return;
         }
-        output<<"show_hand_points "<<(showHandPoints_?1:0)<<"\\n";
+        output<<"show_hand_points "<<(showHandPoints_?1:0)<<"\n";
     }
 
     void UpdateMenuInteraction(XrTime time,bool leftPinch,bool rightPinch,
@@ -818,7 +818,7 @@ private:
             case 'S': return {15,16,16,14,1,1,30};
             case 'T': return {31,4,4,4,4,4,4};
             case 'U': return {17,17,17,17,17,17,14};
-            case 'E': return {31,16,16,30,16,16,31};
+            case 'R': return {30,17,17,30,20,18,17};
             case '=': return {0,0,31,0,31,0,0};
             default: return {0,0,0,0,0,0,0};
         }
