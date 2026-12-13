@@ -280,7 +280,7 @@ public final class SettingsPanelActivity extends Activity {
         String value = host.toLowerCase(Locale.US);
         if (value.equals("localhost") || value.endsWith(".local") ||
             value.endsWith(".lan")) return true;
-        String[] parts = value.split("\\\\.");
+        String[] parts = value.split("\\.");
         if (parts.length != 4) return false;
         try {
             int a = Integer.parseInt(parts[0]);
@@ -364,8 +364,8 @@ public final class SettingsPanelActivity extends Activity {
             try {
                 ArrayList<String> models = fetchAvailableModels(base, token);
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
                     if (progress.isShowing()) progress.dismiss();
+                    if (isFinishing() || isDestroyed()) return;
                     if (models.isEmpty()) {
                         showMessage("Keine Modelle gefunden",
                             "Der Server hat unter /v1/models keine Modell-IDs zurückgegeben.");
@@ -385,8 +385,8 @@ public final class SettingsPanelActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
                     if (progress.isShowing()) progress.dismiss();
+                    if (isFinishing() || isDestroyed()) return;
                     showMessage("Modellliste konnte nicht geladen werden", e.getMessage());
                 });
             }
