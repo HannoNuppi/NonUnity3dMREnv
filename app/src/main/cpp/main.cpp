@@ -890,18 +890,18 @@ private:
                                const XrVector3f& rightIndexTip) {
         const bool previousSettingsOpen=settingsOpen_;
 
-        // The non-dominant left palm-pinch toggles the app menu. The right-hand
-        // MENU_PRESSED bit is observed only to suspend app pointer interaction.
+        // Keep Meta's reserved left-hand system-menu gesture available. It can
+        // still toggle the app panel when the runtime reports MENU_PRESSED.
         if (leftMenuPressed && !previousLeftMenuPressed_) {
             settingsOpen_=!settingsOpen_;
             pointerVisible_=false;
         }
         previousLeftMenuPressed_=leftMenuPressed;
 
+        // The right-hand system gesture belongs to Horizon OS. Suspend every
+        // app pointer/click action while that gesture is active.
         pointerVisible_=false;
-        // The right-hand palm-pinch belongs to Horizon OS system navigation.
-        // Never allow it to trigger an in-app pointer action at the same time.
-        if (settingsOpen_ && !rightMenuPressed && rightPointerValid) {
+        if (!rightMenuPressed && rightPointerValid) {
             const XrVector3f delta{
                 rightIndexTip.x-panelPosition_.x,
                 rightIndexTip.y-panelPosition_.y,
@@ -912,29 +912,50 @@ private:
                 -panelOrientation_.z,panelOrientation_.w
             };
             pointerLocal_=RotateVector(inverse,delta);
-            pointerVisible_=pointerLocal_.z>0.015f && pointerLocal_.z<0.40f &&
-                std::fabs(pointerLocal_.x)<0.36f &&
-                pointerLocal_.y>-0.43f && pointerLocal_.y<0.39f;
+            const bool pointerInDepth=pointerLocal_.z>0.015f &&
+                pointerLocal_.z<0.40f;
+            if (settingsOpen_) {
+                pointerVisible_=pointerInDepth &&
+                    std::fabs(pointerLocal_.x)<0.36f &&
+                    pointerLocal_.y>-0.55f && pointerLocal_.y<0.39f;
+            } else {
+                // A small always-visible MENU tab provides an app-only fallback
+                // that does not consume either of Meta's reserved palm gestures.
+                pointerVisible_=pointerInDepth &&
+                    pointerLocal_.x>=0.18f && pointerLocal_.x<=0.35f &&
+                    pointerLocal_.y>=0.29f && pointerLocal_.y<=0.39f;
+            }
         }
+
         int selectedAction=-1;
-        if (pointerVisible_ && pointerLocal_.x>=-0.33f && pointerLocal_.x<=0.33f) {
+        if (pointerVisible_ && pointerLocal_.x>=0.18f &&
+            pointerLocal_.x<=0.35f && pointerLocal_.y>=0.29f &&
+            pointerLocal_.y<=0.39f) {
+            // The same header tab opens the panel or closes it again.
+            selectedAction=-2;
+        } else if (settingsOpen_ && pointerVisible_ &&
+                   pointerLocal_.x>=-0.33f && pointerLocal_.x<=0.33f) {
             if (pointerLocal_.y>=0.145f && pointerLocal_.y<=0.235f) selectedAction=0;
             else if (pointerLocal_.y>=0.035f && pointerLocal_.y<=0.125f) selectedAction=1;
             else if (pointerLocal_.y>=-0.075f && pointerLocal_.y<=0.015f) selectedAction=2;
             else if (pointerLocal_.y>=-0.185f && pointerLocal_.y<=-0.095f) selectedAction=3;
             else if (pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f) selectedAction=4;
             else if (pointerLocal_.y>=-0.405f && pointerLocal_.y<=-0.315f) selectedAction=5;
+            else if (pointerLocal_.y>=-0.515f && pointerLocal_.y<=-0.425f) selectedAction=6;
         }
-        if (settingsOpen_ && !rightMenuPressed && rightPinch &&
-            !previousRightPinch_ && selectedAction>=0) {
-            if (selectedAction==0) {
+
+        if (!rightMenuPressed && rightPinch && !previousRightPinch_) {
+            if (selectedAction==-2) {
+                settingsOpen_=!settingsOpen_;
+            } else if (settingsOpen_ && selectedAction==0) {
                 showHandPoints_=!showHandPoints_;
                 SaveSettings();
-            } else {
+            } else if (settingsOpen_ && selectedAction>=1) {
                 settingsOpen_=false;
                 DispatchMenuAction(selectedAction);
             }
         }
+
         // Keep the pinch edge detector synchronized while the OS menu gesture
         // is active, preventing a synthetic click when that gesture is released.
         previousRightPinch_=rightPinch;
@@ -1010,7 +1031,6 @@ private:
     }
 
     void DrawSettingsMenu(const Mat4& vp) {
-        if (!settingsOpen_) return;
         const std::array<float,4> background{0.018f,0.030f,0.050f,0.94f};
         const std::array<float,4> header{0.035f,0.20f,0.29f,0.98f};
         const std::array<float,4> row{0.075f,0.095f,0.12f,0.98f};
@@ -1018,6 +1038,20 @@ private:
         const std::array<float,4> enabled{0.08f,0.48f,0.25f,1.0f};
         const std::array<float,4> disabled{0.32f,0.34f,0.37f,1.0f};
         const std::array<float,4> text{0.92f,0.96f,1.0f,1.0f};
+
+        if (!settingsOpen_) {
+            // Compact app-only entry point: point with the right index finger
+            // and pinch on MENU. It does not replace Meta's reserved gesture.
+            const bool overMenu=pointerVisible_;
+            DrawPanelRect(vp,0.265f,0.335f,0.17f,0.075f,0.004f,
+                          overMenu?hover:header);
+            DrawPanelText(vp,"MENU",0.218f,0.315f,0.0042f,text);
+            if (pointerVisible_)
+                DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,
+                              {1.0f,0.94f,0.45f,1.0f});
+            return;
+        }
+
         const bool overHand=pointerVisible_ && pointerLocal_.x>=-0.33f &&
             pointerLocal_.x<=0.33f && pointerLocal_.y>=0.145f && pointerLocal_.y<=0.235f;
         const bool overModel=pointerVisible_ && pointerLocal_.x>=-0.33f &&
@@ -1030,9 +1064,17 @@ private:
             pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f;
         const bool overAndroidApps=pointerVisible_ && pointerLocal_.x>=-0.33f &&
             pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.405f && pointerLocal_.y<=-0.315f;
-        DrawPanelRect(vp,0.0f,-0.045f,0.72f,1.02f,0.0f,background);
+        const bool overAiSetup=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.515f && pointerLocal_.y<=-0.425f;
+        const bool overClose=pointerVisible_ && pointerLocal_.x>=0.18f &&
+            pointerLocal_.x<=0.35f && pointerLocal_.y>=0.29f && pointerLocal_.y<=0.39f;
+
+        DrawPanelRect(vp,0.0f,-0.10f,0.72f,1.24f,0.0f,background);
         DrawPanelRect(vp,0.0f,0.335f,0.69f,0.075f,0.004f,header);
         DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.315f,0.0046f,text);
+        DrawPanelRect(vp,0.265f,0.335f,0.17f,0.070f,0.012f,
+                      overClose?hover:row);
+        DrawPanelText(vp,"CLOSE",0.218f,0.315f,0.0037f,text);
 
         DrawPanelRect(vp,0.0f,0.19f,0.66f,0.09f,0.004f,overHand?hover:row);
         DrawPanelRect(vp,0.245f,0.19f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
@@ -1054,7 +1096,10 @@ private:
         DrawPanelRect(vp,0.0f,-0.36f,0.66f,0.09f,0.004f,overAndroidApps?hover:row);
         DrawPanelText(vp,"ANDROID APPS",-0.29f,-0.375f,0.0045f,text);
 
-        DrawPanelText(vp,"LINKS PALM PINCH = MENUE",-0.245f,-0.49f,0.0032f,
+        DrawPanelRect(vp,0.0f,-0.47f,0.66f,0.09f,0.004f,overAiSetup?hover:row);
+        DrawPanelText(vp,"KI SETUP",-0.29f,-0.485f,0.0048f,text);
+
+        DrawPanelText(vp,"LINKS PALM PINCH = MENUE",-0.245f,-0.625f,0.0032f,
                       {0.62f,0.73f,0.82f,1.0f});
         if (pointerVisible_)
             DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,
