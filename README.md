@@ -9,7 +9,7 @@ OpenXR and OpenGL ES.
 - OpenXR stereo rendering and Meta Quest passthrough.
 - 3D test cube when no user model is present; no blue floor reference grid.
 - Optional left/right hand-joint tracking with configurable orange joint markers.
-- In-world hand-tracked settings panel (left-hand Meta app-menu palm-pinch signal to open/close; right-hand point and pinch for in-app controls).
+- In-world hand-tracked settings panel (left-hand Meta app-menu signal or visible right-hand `MENU` tab to open/close; right-hand point and pinch for in-app controls).
 - Native glTF 2.0 / GLB importer for Blender exports.
 - Skeletal vertex skinning (JOINTS_0 / WEIGHTS_0) and named animation clips.
 - Automatic default Idle/Stand animation selection and looping.
@@ -48,14 +48,18 @@ remain beside their original model-relative paths.
 
 ## In-app hand-tracked settings menu
 
-The MR view opens with a small settings panel in front of the user. It can be
-shown or hidden using Meta's left-hand app-menu palm-pinch signal
-(`XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB`). The right-hand system-menu gesture
-is kept separate from app interaction. With the panel open, point the **right
-index fingertip** at a row and pinch to select it. The menu provides Handpunkte,
-KI-Modell, Modellordner, Server-IP/Port, Browser and Android-App launcher actions.
-The marker preference is stored in the app's private internal storage and
-survives restarts.
+The MR view provides a compact **MENU** tab in front of the user when the
+settings panel is closed. Point the **right index fingertip** at this tab and
+pinch to open the panel; the same tab becomes **CLOSE** while the panel is open.
+Meta's left-hand app-menu palm-pinch signal
+(`XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB`) remains an additional toggle.
+The right-hand system-menu gesture is kept separate: app pointer and click
+handling are suspended while Horizon OS reports that system gesture. With the
+panel open, point the right index fingertip at a row and pinch to select it.
+The menu provides Handpunkte, KI-Modell, Modellordner, Server-IP/Port, Browser,
+Android-App launcher and **KI Setup** (the complete local AI and voice settings
+dialog). The marker preference is stored in the app's private internal storage
+and survives restarts.
 
 ## Android windows and AI actions
 
