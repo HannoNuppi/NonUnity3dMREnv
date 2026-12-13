@@ -92,6 +92,8 @@ public final class MainActivity extends NativeActivity {
                 BrowserPanelActivity.open(this, "");
             } else if (action == 5) {
                 showAndroidAppLauncher();
+            } else if (action == 6) {
+                showAiSettingsDialog();
             }
         });
     }
