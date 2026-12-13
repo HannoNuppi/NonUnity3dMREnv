@@ -200,7 +200,7 @@ def extract_assistant_action(answer: str):
         "scroll", "click_link", "type", "close", "open_app",
     }
     value = command.get("value", command.get("url", ""))
-    if action not in allowed or not isinstance(value, str) or len(value) > 2048:
+    if not isinstance(action, str) or action not in allowed or not isinstance(value, str) or len(value) > 2048:
         return display_text, None
     if action == "type" and len(value) > 500:
         return display_text, None
