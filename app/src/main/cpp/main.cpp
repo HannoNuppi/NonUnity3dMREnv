@@ -131,6 +131,7 @@ public:
             !InitSwapchains() || !InitRenderer()) return false;
         LoadSettings();
         LoadFirstModel();
+        UpdateBoundaryContext();
         return true;
     }
     bool Running() const { return running_; }
@@ -141,20 +142,40 @@ public:
         while (xrPollEvent(instance_,&event)==XR_SUCCESS) {
             if (event.type==XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
                 auto* e=reinterpret_cast<XrEventDataSessionStateChanged*>(&event);
+                sessionFocused_=(e->state==XR_SESSION_STATE_FOCUSED);
                 if (e->state==XR_SESSION_STATE_READY) {
                     XrSessionBeginInfo b{XR_TYPE_SESSION_BEGIN_INFO};
                     b.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                     XrResult r=xrBeginSession(session_,&b);
-                    if (XR_SUCCEEDED(r)) { running_=true; LOGI("Session running"); }
-                    else Error("xrBeginSession",r);
+                    if (XR_SUCCEEDED(r)) {
+                        running_=true;
+                        LOGI("Session running");
+                        UpdateBoundaryContext();
+                    } else {
+                        Error("xrBeginSession",r);
+                    }
+                } else if (e->state==XR_SESSION_STATE_FOCUSED) {
+                    UpdateBoundaryContext();
                 } else if (e->state==XR_SESSION_STATE_STOPPING) {
+                    sessionFocused_=false;
+                    ResetBoundaryState();
                     if (running_) xrEndSession(session_);
                     running_=false;
                 } else if (e->state==XR_SESSION_STATE_EXITING ||
                            e->state==XR_SESSION_STATE_LOSS_PENDING) {
+                    sessionFocused_=false;
+                    ResetBoundaryState();
                     app_->destroyRequested=1;
                 }
             }
+#if defined(XR_META_boundary_visibility) && defined(XR_TYPE_EVENT_DATA_BOUNDARY_VISIBILITY_CHANGED_META)
+            else if (event.type==XR_TYPE_EVENT_DATA_BOUNDARY_VISIBILITY_CHANGED_META) {
+                auto* be=reinterpret_cast<const XrEventDataBoundaryVisibilityChangedMETA*>(&event);
+                currentBoundaryVisibility_=be->boundaryVisibility;
+                desiredBoundaryVisibility_=be->boundaryVisibility;
+                LOGI("Boundary visibility changed by runtime: %d", static_cast<int>(be->boundaryVisibility));
+            }
+#endif
             event={XR_TYPE_EVENT_DATA_BUFFER};
         }
     }
@@ -211,6 +232,9 @@ public:
     }
 
     void Shutdown() {
+        sessionFocused_=false;
+        passthroughActive_=false;
+        ResetBoundaryState();
         if (display_!=EGL_NO_DISPLAY) eglMakeCurrent(display_,surface_,surface_,context_);
         model_.Destroy();
         for (auto& t:trackers_) if (t!=XR_NULL_HANDLE && destroyHand_) {
@@ -250,6 +274,43 @@ public:
     }
 
 private:
+    void ResetBoundaryState() {
+#ifdef XR_META_boundary_visibility
+        desiredBoundaryVisibility_=XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+        currentBoundaryVisibility_=XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+#endif
+    }
+
+    void UpdateBoundaryContext() {
+#ifdef XR_META_boundary_visibility
+        if (!hasBoundaryVisibility_ || requestBoundaryVisibility_==nullptr ||
+            session_==XR_NULL_HANDLE || !running_ || !sessionFocused_) {
+            return;
+        }
+        const XrBoundaryVisibilityMETA target=
+            (passthroughActive_ && !settingsOpen_)
+                ? XR_BOUNDARY_VISIBILITY_SUPPRESSED_META
+                : XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+
+        if (target==desiredBoundaryVisibility_) return;
+
+        const XrResult r=requestBoundaryVisibility_(session_,target);
+#if defined(XR_BOUNDARY_VISIBILITY_SUPPRESSION_NOT_ALLOWED_META)
+        if (r==XR_BOUNDARY_VISIBILITY_SUPPRESSION_NOT_ALLOWED_META) {
+            desiredBoundaryVisibility_=XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+            LOGI("Boundary suppression not allowed in current runtime state");
+            return;
+        }
+#endif
+        if (XR_FAILED(r)) {
+            Error("xrRequestBoundaryVisibilityMETA",r);
+            return;
+        }
+        desiredBoundaryVisibility_=target;
+        LOGI("Boundary visibility requested: %d",static_cast<int>(target));
+#endif
+    }
+
     bool InitEgl() {
         display_=eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (display_==EGL_NO_DISPLAY) { LOGE("eglGetDisplay: 0x%x",eglGetError()); return false; }
@@ -307,6 +368,16 @@ private:
         if (hasPassthrough_) enabled.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
         if (hasHands_) enabled.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
 
+#ifdef XR_META_boundary_visibility
+#ifdef XR_META_BOUNDARY_VISIBILITY_EXTENSION_NAME
+        constexpr const char* kBoundaryVisibilityExt = XR_META_BOUNDARY_VISIBILITY_EXTENSION_NAME;
+#else
+        constexpr const char* kBoundaryVisibilityExt = "XR_META_boundary_visibility";
+#endif
+        hasBoundaryVisibility_=HasExt(exts,kBoundaryVisibilityExt);
+        if (hasBoundaryVisibility_) enabled.push_back(kBoundaryVisibilityExt);
+#endif
+
         XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
         androidInfo.applicationVM=app_->activity->vm;
         androidInfo.applicationActivity=app_->activity->clazz;
@@ -321,6 +392,16 @@ private:
         ci.applicationInfo.apiVersion=XR_CURRENT_API_VERSION;
         r=xrCreateInstance(&ci,&instance_);
         if (XR_FAILED(r)) { Error("xrCreateInstance",r); return false; }
+
+#ifdef XR_META_boundary_visibility
+        if (hasBoundaryVisibility_) {
+            Load("xrRequestBoundaryVisibilityMETA",&requestBoundaryVisibility_);
+            if (!requestBoundaryVisibility_) {
+                LOGE("xrRequestBoundaryVisibilityMETA entry point missing");
+                hasBoundaryVisibility_=false;
+            }
+        }
+#endif
 
         XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
         si.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -538,6 +619,7 @@ private:
         xrGetInstanceProcAddr(instance_,name,reinterpret_cast<PFN_xrVoidFunction*>(fn));
     }
     void InitPassthrough() {
+        passthroughActive_=false;
         if (!hasPassthrough_) { LOGE("Runtime has no XR_FB_passthrough extension"); return; }
         Load("xrCreatePassthroughFB",&createPass_);
         Load("xrDestroyPassthroughFB",&destroyPass_);
@@ -560,6 +642,7 @@ private:
             r=resumePassLayer_(passLayer_);
             if (XR_FAILED(r)) Error("xrPassthroughLayerResumeFB",r);
         }
+        passthroughActive_=(passLayer_!=XR_NULL_HANDLE);
         LOGI("Quest passthrough initialized");
     }
     void InitHands() {
@@ -689,7 +772,7 @@ private:
                 std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT> joints{};
                 XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
                 li.baseSpace=space_; li.time=time;
-                XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+                XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
                 locations.jointCount=XR_HAND_JOINT_COUNT_EXT;
                 locations.jointLocations=joints.data();
                 XrResult r=locateHand_(tracker,&li,&locations);
@@ -794,6 +877,7 @@ private:
 
     void UpdateMenuInteraction(XrTime time,bool leftPinch,bool rightPinch,
                                bool rightPointerValid,const XrVector3f& rightIndexTip) {
+        const bool previousSettingsOpen=settingsOpen_;
         if (leftPinch) {
             if (!leftPinchTracking_) {
                 leftPinchTracking_=true;
@@ -842,6 +926,9 @@ private:
             }
         }
         previousRightPinch_=rightPinch;
+        if (settingsOpen_!=previousSettingsOpen) {
+            UpdateBoundaryContext();
+        }
     }
 
     static std::array<uint8_t,7> GlyphRows(char character) {
@@ -1037,7 +1124,13 @@ private:
     EGLSurface surface_{EGL_NO_SURFACE}; EGLContext context_{EGL_NO_CONTEXT};
     XrInstance instance_{XR_NULL_HANDLE}; XrSystemId system_{XR_NULL_SYSTEM_ID};
     XrSession session_{XR_NULL_HANDLE}; XrSpace space_{XR_NULL_HANDLE};
-    bool running_{false},hasPassthrough_{false},hasHands_{false};
+    bool running_{false},sessionFocused_{false},passthroughActive_{false},hasPassthrough_{false},hasHands_{false};
+#ifdef XR_META_boundary_visibility
+    bool hasBoundaryVisibility_{false};
+    PFN_xrRequestBoundaryVisibilityMETA requestBoundaryVisibility_{nullptr};
+    XrBoundaryVisibilityMETA desiredBoundaryVisibility_{XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META};
+    XrBoundaryVisibilityMETA currentBoundaryVisibility_{XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META};
+#endif
     std::array<EyeSwapchain,kEyes> swaps_{};
     GLuint program_{0},cubeVbo_{0},handVbo_{0},uiQuadVbo_{0},uiTextVbo_{0};
     GLint mvpLoc_{-1},colorLoc_{-1};
