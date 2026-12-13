@@ -1,6 +1,7 @@
 package dev.nonunity.mrenv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -85,7 +86,24 @@ public final class BrowserPanelActivity extends Activity {
                     Toast.LENGTH_LONG).show();
                 return;
             }
-            openInSystemBrowser(context, safe);
+            if (!(context instanceof Activity)) {
+                Toast.makeText(context, "Zum Öffnen einer externen App ist eine Bestätigung im Fenster nötig.",
+                    Toast.LENGTH_LONG).show();
+                return;
+            }
+            Activity activity = (Activity)context;
+            Runnable confirm = () -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                new AlertDialog.Builder(activity)
+                    .setTitle("Externen Browser öffnen?")
+                    .setMessage("Die KI möchte diese Adresse in einer anderen Android-App öffnen:\\n\\n" +
+                        safe + "\\n\\nMöchtest du fortfahren?")
+                    .setPositiveButton("Öffnen", (dialog, which) -> openInSystemBrowser(activity, safe))
+                    .setNegativeButton("Abbrechen", null)
+                    .show();
+            };
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            activity.runOnUiThread(confirm);
             return;
         }
 
