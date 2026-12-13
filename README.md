@@ -57,6 +57,29 @@ KI-Modell, Modellordner, Server-IP/Port, Browser and Android-App launcher action
 The marker preference is stored in the app's private internal storage and
 survives restarts.
 
+## Android windows and AI actions
+
+The settings menu and startup screen provide an Android-app launcher. It lists
+apps that expose a normal Android launcher entry, and asks Horizon OS to open
+the selected activity as an adjacent window. The Android manifest declares
+only the launcher-intent query; it does not request broad visibility of every
+installed package. Whether a separate window is shown and where it appears is
+controlled by Horizon OS.
+
+The integrated WebView browser can be controlled by the local AI in both the
+manual text chat and the voice assistant. Supported actions include navigation,
+back/forward, reload, scrolling, opening visible links, entering text in
+ordinary non-password fields, and closing the browser panel. Forms are never
+submitted automatically. Opening an external browser or another Android app
+requires user confirmation.
+
+The AI can launch an installed Android app, but launching it does not grant
+access to that app's UI. The current native OpenXR renderer does not yet create
+true scene-space Android panels: windows are not anchored to the 3D model's
+hand, and the AI cannot reposition or resize OS-managed Android windows. Those
+capabilities need a separate spatial-panel implementation and headset testing.
+
+
 The blue floor reference grid is no longer rendered. The Quest system Guardian
 is not disabled or bypassed by this app; its safety boundary remains controlled
 by Horizon OS and the headset settings.
