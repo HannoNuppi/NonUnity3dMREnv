@@ -138,7 +138,7 @@ public final class SettingsPanelActivity extends Activity {
         SharedPreferences p = prefs();
         String currentEndpoint = p.getString("ai_endpoint", "");
         String host = "";
-        String port = "1234";
+        String port = "11434";
         try {
             URI uri = new URI(currentEndpoint);
             if (uri.getHost() != null) {
@@ -156,7 +156,7 @@ public final class SettingsPanelActivity extends Activity {
             "z. B. 192.168.2.165", host,
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 1);
         portField = addField(form, "KI-Server-Port",
-            "z. B. 1234", port, InputType.TYPE_CLASS_NUMBER, 1);
+            "Ollama: 11434 · LM Studio: 1234", port, InputType.TYPE_CLASS_NUMBER, 1);
         modelField = addField(form, "KI-Modell-ID",
             "z. B. qwen3.5:9b", profileValue("model", "qwen3.5:9b"),
             InputType.TYPE_CLASS_TEXT, 1);
@@ -400,48 +400,90 @@ public final class SettingsPanelActivity extends Activity {
     }
 
     private ArrayList<String> fetchAvailableModels(String base, String token) throws Exception {
-        String modelsUrl = base.endsWith("/v1") ? base + "/models" : base + "/v1/models";
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection)new URL(modelsUrl).openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout(15000);
-            connection.setRequestProperty("Accept", "application/json");
-            if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+        String normalizedBase = base.replaceAll("/+$", "");
+        String openAiModelsUrl = normalizedBase.endsWith("/v1")
+            ? normalizedBase + "/models"
+            : normalizedBase + "/v1/models";
 
-            int status = connection.getResponseCode();
-            InputStream responseStream = status >= 200 && status < 300
-                ? connection.getInputStream() : connection.getErrorStream();
-            String responseText = readResponse(responseStream);
-            if (status < 200 || status >= 300) {
-                throw new IOException("HTTP " + status + ": " + responseText);
-            }
+        ArrayList<String> errors = new ArrayList<>();
+        ArrayList<String> urls = new ArrayList<>();
+        urls.add(openAiModelsUrl);
 
-            JSONObject response = new JSONObject(responseText);
-            ArrayList<String> models = new ArrayList<>();
-            JSONArray data = response.optJSONArray("data");
-            if (data != null) {
-                for (int i = 0; i < data.length(); i++) {
-                    JSONObject item = data.optJSONObject(i);
-                    String id = item == null ? "" : item.optString("id", "").trim();
-                    if (!id.isEmpty() && !models.contains(id)) models.add(id);
+        // Ollama's native API uses /api/tags, not /v1/models.
+        // Keep the OpenAI-compatible endpoint first for LM Studio and similar servers.
+        String ollamaBase = normalizedBase.endsWith("/v1")
+            ? normalizedBase.substring(0, normalizedBase.length() - 3)
+            : normalizedBase;
+        urls.add(ollamaBase + "/api/tags");
+
+        for (String modelsUrl : urls) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection)new URL(modelsUrl).openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(6000);
+                connection.setReadTimeout(12000);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept", "application/json");
+                if (!token.isEmpty()) {
+                    connection.setRequestProperty("Authorization", "Bearer " + token);
                 }
-            }
-            JSONArray ollamaModels = response.optJSONArray("models");
-            if (ollamaModels != null) {
-                for (int i = 0; i < ollamaModels.length(); i++) {
-                    JSONObject item = ollamaModels.optJSONObject(i);
-                    String id = item == null ? "" :
-                        item.optString("name", item.optString("model", "")).trim();
-                    if (!id.isEmpty() && !models.contains(id)) models.add(id);
+
+                int status = connection.getResponseCode();
+                InputStream responseStream = status >= 200 && status < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+                String responseText = readResponse(responseStream);
+                if (status < 200 || status >= 300) {
+                    throw new IOException("HTTP " + status +
+                        (responseText.isEmpty() ? "" : ": " + responseText));
                 }
+
+                JSONObject response = new JSONObject(responseText);
+                ArrayList<String> models = parseModelIds(response);
+                if (!models.isEmpty()) return models;
+
+                errors.add(modelsUrl + ": Antwort war gültiges JSON, enthielt aber keine Modell-IDs.");
+            } catch (Exception e) {
+                String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                errors.add(modelsUrl + ": " + detail);
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-            return models;
-        } finally {
-            if (connection != null) connection.disconnect();
         }
+
+        StringBuilder message = new StringBuilder(
+            "Es wurde keine Modellliste gefunden. Geprüft wurden sowohl die OpenAI-kompatible API " +
+            "(/v1/models) als auch die native Ollama-API (/api/tags).\n\n");
+        for (String error : errors) message.append("• ").append(error).append("\n");
+        message.append("\nPrüfe, ob die IP-Adresse stimmt, Ollama/LM Studio läuft und der Server " +
+            "Verbindungen aus deinem WLAN akzeptiert.");
+        throw new IOException(message.toString());
+    }
+
+    private static ArrayList<String> parseModelIds(JSONObject response) {
+        ArrayList<String> models = new ArrayList<>();
+
+        JSONArray data = response.optJSONArray("data");
+        if (data != null) {
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                String id = item == null ? "" : item.optString("id", "").trim();
+                if (!id.isEmpty() && !models.contains(id)) models.add(id);
+            }
+        }
+
+        JSONArray ollamaModels = response.optJSONArray("models");
+        if (ollamaModels != null) {
+            for (int i = 0; i < ollamaModels.length(); i++) {
+                JSONObject item = ollamaModels.optJSONObject(i);
+                String id = item == null ? "" :
+                    item.optString("name", item.optString("model", "")).trim();
+                if (!id.isEmpty() && !models.contains(id)) models.add(id);
+            }
+        }
+
+        return models;
     }
 
     private static String readResponse(InputStream stream) throws IOException {
