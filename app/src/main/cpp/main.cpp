@@ -765,6 +765,7 @@ private:
         bool firstHand=true;
         std::string leftGesture="neutral",rightGesture="neutral";
         bool leftMenuPressed=false,rightMenuPressed=false;
+        bool leftPalmPinchFallback=false;
         bool rightPinch=false,rightPointerValid=false;
         XrVector3f rightIndexTip{};
         if (locateHand_) {
@@ -800,6 +801,16 @@ private:
                 const float dy=thumb.pose.position.y-index.pose.position.y;
                 const float dz=thumb.pose.position.z-index.pose.position.z;
                 const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
+                if (side==0) {
+                    // Fallback for runtimes that track hand joints but do not
+                    // expose XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB reliably.
+                    // Requiring the other fingers to stay extended keeps this
+                    // specific to the left-hand palm-pinch menu gesture.
+                    const bool middle=FingerExtended(joints,XR_HAND_JOINT_MIDDLE_PROXIMAL_EXT,XR_HAND_JOINT_MIDDLE_TIP_EXT);
+                    const bool ring=FingerExtended(joints,XR_HAND_JOINT_RING_PROXIMAL_EXT,XR_HAND_JOINT_RING_TIP_EXT);
+                    const bool little=FingerExtended(joints,XR_HAND_JOINT_LITTLE_PROXIMAL_EXT,XR_HAND_JOINT_LITTLE_TIP_EXT);
+                    leftPalmPinchFallback=pinch && middle && ring && little;
+                }
                 if (side==1) {
                     rightPinch=pinch;
                     rightPointerValid=(index.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)!=0;
@@ -821,7 +832,8 @@ private:
                 state<<"]}";
             }
         }
-        UpdateMenuInteraction(leftMenuPressed,rightMenuPressed,rightPinch,
+        UpdateMenuInteraction(leftMenuPressed || leftPalmPinchFallback,
+                              rightMenuPressed,rightPinch,
                               rightPointerValid,rightIndexTip);
         const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
         model_.SetGesture(activeGesture);
