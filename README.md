@@ -80,9 +80,14 @@ hand, and the AI cannot reposition or resize OS-managed Android windows. Those
 capabilities need a separate spatial-panel implementation and headset testing.
 
 
-The blue floor reference grid is no longer rendered. The Quest system Guardian
-is not disabled or bypassed by this app; its safety boundary remains controlled
-by Horizon OS and the headset settings.
+The blue floor reference grid is no longer rendered. This additive change does
+not alter the existing boundary-visibility implementation: the current native
+renderer contains a conditional \`XR_META_boundary_visibility\` request while
+passthrough is active, and Horizon OS/runtime policy determines whether that
+request is accepted. The optional \`BOUNDARYLESS_APP\` manifest feature remains
+declared with \`required="false"\`. This behavior has not been verified on a
+physical headset. Keep the play area clear and do not rely on passthrough alone
+as a replacement for room-safety precautions.
 
 ## Connect a skin to a local AI
 
