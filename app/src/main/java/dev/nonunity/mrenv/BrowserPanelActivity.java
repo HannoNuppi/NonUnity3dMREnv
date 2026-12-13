@@ -10,7 +10,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
-import android.webkit.SafeBrowsingResponse;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -20,6 +19,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.text.InputType;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -155,7 +155,7 @@ public final class BrowserPanelActivity extends Activity {
         address.setTextColor(Color.WHITE);
         address.setHintTextColor(Color.LTGRAY);
         address.setHint("https://...");
-        address.setInputType(EditorInfo.TYPE_TEXT_VARIATION_URI);
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
         address.setSelectAllOnFocus(true);
         LinearLayout.LayoutParams addressParams = new LinearLayout.LayoutParams(
@@ -329,7 +329,6 @@ public final class BrowserPanelActivity extends Activity {
             URI uri = new URI(value);
             String scheme = uri.getScheme();
             if (uri.getHost() == null || uri.getRawUserInfo() != null ||
-                uri.getRawFragment() != null || uri.getRawQuery() != null ||
                 (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
                 return null;
             }
