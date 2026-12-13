@@ -59,7 +59,15 @@ public final class BrowserPanelActivity extends Activity {
     }
 
     public static void executeAssistantCommand(Context context, JSONObject command) {
-        if (command == null) return;
+        executeAssistantCommand(context, command, null);
+    }
+
+    public static void executeAssistantCommand(Context context, JSONObject command,
+                                               Runnable onComplete) {
+        if (command == null) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
         String action = command.optString("action", "").trim().toLowerCase(Locale.US);
         String value = command.optString("value", command.optString("url", "")).trim();
 
@@ -68,13 +76,18 @@ public final class BrowserPanelActivity extends Activity {
             if (safe == null) {
                 Toast.makeText(context, "Die KI hat eine ungültige Browser-Adresse vorgeschlagen.",
                     Toast.LENGTH_LONG).show();
+                if (onComplete != null) onComplete.run();
                 return;
             }
             BrowserPanelActivity panel = current.get();
             if (panel != null) {
-                panel.runOnUiThread(() -> panel.loadPage(safe));
+                panel.runOnUiThread(() -> {
+                    panel.loadPage(safe);
+                    if (onComplete != null) onComplete.run();
+                });
             } else {
                 open(context, safe);
+                if (onComplete != null) onComplete.run();
             }
             return;
         }
@@ -84,25 +97,38 @@ public final class BrowserPanelActivity extends Activity {
             if (safe == null) {
                 Toast.makeText(context, "Die externe Browser-Adresse ist ungültig.",
                     Toast.LENGTH_LONG).show();
+                if (onComplete != null) onComplete.run();
                 return;
             }
             if (!(context instanceof Activity)) {
                 Toast.makeText(context, "Zum Öffnen einer externen App ist eine Bestätigung im Fenster nötig.",
                     Toast.LENGTH_LONG).show();
+                if (onComplete != null) onComplete.run();
                 return;
             }
             Activity activity = (Activity)context;
             Runnable confirm = () -> {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                new AlertDialog.Builder(activity)
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    if (onComplete != null) onComplete.run();
+                    return;
+                }
+                AlertDialog dialog = new AlertDialog.Builder(activity)
                     .setTitle("Externen Browser öffnen?")
-                    .setMessage("Die KI möchte diese Adresse in einer anderen Android-App öffnen:\\n\\n" +
-                        safe + "\\n\\nMöchtest du fortfahren?")
-                    .setPositiveButton("Öffnen", (dialog, which) -> openInSystemBrowser(activity, safe))
-                    .setNegativeButton("Abbrechen", null)
-                    .show();
+                    .setMessage("Die KI möchte diese Adresse in einer anderen Android-App öffnen:\n\n" +
+                        safe + "\n\nMöchtest du fortfahren?")
+                    .setPositiveButton("Öffnen", (d, w) -> {
+                        openInSystemBrowser(activity, safe);
+                        if (onComplete != null) onComplete.run();
+                    })
+                    .setNegativeButton("Abbrechen", (d, w) -> {
+                        if (onComplete != null) onComplete.run();
+                    })
+                    .create();
+                dialog.setOnCancelListener(d -> {
+                    if (onComplete != null) onComplete.run();
+                });
+                dialog.show();
             };
-            if (activity.isFinishing() || activity.isDestroyed()) return;
             activity.runOnUiThread(confirm);
             return;
         }
@@ -111,9 +137,13 @@ public final class BrowserPanelActivity extends Activity {
         if (panel == null) {
             Toast.makeText(context, "Öffne zuerst das Browser-Fenster, damit die KI es bedienen kann.",
                 Toast.LENGTH_LONG).show();
+            if (onComplete != null) onComplete.run();
             return;
         }
-        panel.runOnUiThread(() -> panel.runWebAction(action, value));
+        panel.runOnUiThread(() -> {
+            panel.runWebAction(action, value);
+            if (onComplete != null) onComplete.run();
+        });
     }
 
     private static void openInSystemBrowser(Context context, String url) {
@@ -325,6 +355,9 @@ public final class BrowserPanelActivity extends Activity {
                 webView.evaluateJavascript(script, null);
                 break;
             }
+            case "close":
+                finish();
+                break;
             case "click_link": {
                 if (value.isEmpty() || value.length() > 160) return;
                 String script = "(function(t){" +

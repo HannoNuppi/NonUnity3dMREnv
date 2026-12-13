@@ -170,6 +170,45 @@ def health():
     }
 
 
+def extract_assistant_action(answer: str):
+    """Separate one explicitly marked tool request from the text that is shown and spoken."""
+    opening = "[[ASSISTANT_ACTION]]"
+    closing = "[[/ASSISTANT_ACTION]]"
+    if opening not in answer:
+        return answer, None
+    if answer.count(opening) != 1 or answer.count(closing) != 1:
+        return answer, None
+
+    start = answer.index(opening)
+    payload_start = start + len(opening)
+    end = answer.find(closing, payload_start)
+    if end < 0:
+        return answer, None
+
+    display_text = (answer[:start] + answer[end + len(closing):]).strip()
+    payload_text = answer[payload_start:end].strip()
+    try:
+        command = json.loads(payload_text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return display_text, None
+
+    if not isinstance(command, dict):
+        return display_text, None
+    action = command.get("action")
+    allowed = {
+        "open", "open_external", "back", "forward", "reload",
+        "scroll", "click_link", "type", "close", "open_app",
+    }
+    value = command.get("value", command.get("url", ""))
+    if not isinstance(action, str) or action not in allowed or not isinstance(value, str) or len(value) > 2048:
+        return display_text, None
+    if action == "type" and len(value) > 500:
+        return display_text, None
+    if action == "click_link" and len(value) > 160:
+        return display_text, None
+    return display_text, command
+
+
 @app.post("/voice-chat")
 async def voice_chat(
     audio: UploadFile = File(...),
@@ -262,11 +301,16 @@ async def voice_chat(
     if not answer:
         raise HTTPException(status_code=502, detail="Ollama hat leer geantwortet.")
 
+    answer, assistant_action = extract_assistant_action(answer)
+    if not answer:
+        answer = "Ich habe eine Aktion vorbereitet."
+
     use_voxcpm = vox_ready and wait_for_ollama_unload()
     speech_audio = synthesize_speech(answer, use_voxcpm=use_voxcpm)
     return {
         "transcript": transcript,
         "answer": answer,
+        "assistant_action": assistant_action,
         "images_received": len(image_data),
         "speech_audio_base64": speech_audio or "",
     }

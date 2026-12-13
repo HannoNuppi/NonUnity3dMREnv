@@ -764,7 +764,8 @@ private:
         state << std::fixed << std::setprecision(3) << "{\"hands\":[";
         bool firstHand=true;
         std::string leftGesture="neutral",rightGesture="neutral";
-        bool leftMenuPressed=false,rightPinch=false,rightPointerValid=false;
+        bool leftMenuPressed=false,rightMenuPressed=false;
+        bool rightPinch=false,rightPointerValid=false;
         XrVector3f rightIndexTip{};
         if (locateHand_) {
             const std::array<const char*,2> names{"left","right"};
@@ -781,8 +782,11 @@ private:
                 locations.jointLocations=joints.data();
                 XrResult r=locateHand_(tracker,&li,&locations);
                 if (XR_FAILED(r) || locations.isActive!=XR_TRUE) continue;
-                if (side==0 && hasHandAim_) {
-                    leftMenuPressed=(aimState.status&XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB)!=0;
+                if (hasHandAim_) {
+                    const bool menuPressed =
+                        (aimState.status&XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB)!=0;
+                    if (side==0) leftMenuPressed=menuPressed;
+                    else rightMenuPressed=menuPressed;
                 }
                 for (const auto& joint:joints) {
                     if (joint.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)
@@ -817,7 +821,8 @@ private:
                 state<<"]}";
             }
         }
-        UpdateMenuInteraction(leftMenuPressed,rightPinch,rightPointerValid,rightIndexTip);
+        UpdateMenuInteraction(leftMenuPressed,rightMenuPressed,rightPinch,
+                              rightPointerValid,rightIndexTip);
         const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
         model_.SetGesture(activeGesture);
         state<<"],\"active_gesture\":\"" << activeGesture << "\"}";
@@ -880,12 +885,13 @@ private:
         if (attached) vm->DetachCurrentThread();
     }
 
-    void UpdateMenuInteraction(bool leftMenuPressed,bool rightPinch,
-                               bool rightPointerValid,const XrVector3f& rightIndexTip) {
+    void UpdateMenuInteraction(bool leftMenuPressed,bool rightMenuPressed,
+                               bool rightPinch,bool rightPointerValid,
+                               const XrVector3f& rightIndexTip) {
         const bool previousSettingsOpen=settingsOpen_;
 
-        // The non-dominant left palm-pinch arrives through Meta's dedicated
-        // MENU_PRESSED aim-state bit. The right-hand system gesture is not read.
+        // The non-dominant left palm-pinch toggles the app menu. The right-hand
+        // MENU_PRESSED bit is observed only to suspend app pointer interaction.
         if (leftMenuPressed && !previousLeftMenuPressed_) {
             settingsOpen_=!settingsOpen_;
             pointerVisible_=false;
@@ -893,7 +899,9 @@ private:
         previousLeftMenuPressed_=leftMenuPressed;
 
         pointerVisible_=false;
-        if (settingsOpen_ && rightPointerValid) {
+        // The right-hand palm-pinch belongs to Horizon OS system navigation.
+        // Never allow it to trigger an in-app pointer action at the same time.
+        if (settingsOpen_ && !rightMenuPressed && rightPointerValid) {
             const XrVector3f delta{
                 rightIndexTip.x-panelPosition_.x,
                 rightIndexTip.y-panelPosition_.y,
@@ -906,7 +914,7 @@ private:
             pointerLocal_=RotateVector(inverse,delta);
             pointerVisible_=pointerLocal_.z>0.015f && pointerLocal_.z<0.40f &&
                 std::fabs(pointerLocal_.x)<0.36f &&
-                pointerLocal_.y>-0.39f && pointerLocal_.y<0.39f;
+                pointerLocal_.y>-0.43f && pointerLocal_.y<0.39f;
         }
         int selectedAction=-1;
         if (pointerVisible_ && pointerLocal_.x>=-0.33f && pointerLocal_.x<=0.33f) {
@@ -915,8 +923,10 @@ private:
             else if (pointerLocal_.y>=-0.075f && pointerLocal_.y<=0.015f) selectedAction=2;
             else if (pointerLocal_.y>=-0.185f && pointerLocal_.y<=-0.095f) selectedAction=3;
             else if (pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f) selectedAction=4;
+            else if (pointerLocal_.y>=-0.405f && pointerLocal_.y<=-0.315f) selectedAction=5;
         }
-        if (settingsOpen_ && rightPinch && !previousRightPinch_ && selectedAction>=0) {
+        if (settingsOpen_ && !rightMenuPressed && rightPinch &&
+            !previousRightPinch_ && selectedAction>=0) {
             if (selectedAction==0) {
                 showHandPoints_=!showHandPoints_;
                 SaveSettings();
@@ -925,6 +935,8 @@ private:
                 DispatchMenuAction(selectedAction);
             }
         }
+        // Keep the pinch edge detector synchronized while the OS menu gesture
+        // is active, preventing a synthetic click when that gesture is released.
         previousRightPinch_=rightPinch;
         if (settingsOpen_!=previousSettingsOpen) {
             UpdateBoundaryContext();
@@ -1016,7 +1028,9 @@ private:
             pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.185f && pointerLocal_.y<=-0.095f;
         const bool overBrowser=pointerVisible_ && pointerLocal_.x>=-0.33f &&
             pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f;
-        DrawPanelRect(vp,0.0f,-0.045f,0.72f,0.88f,0.0f,background);
+        const bool overAndroidApps=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.405f && pointerLocal_.y<=-0.315f;
+        DrawPanelRect(vp,0.0f,-0.045f,0.72f,1.02f,0.0f,background);
         DrawPanelRect(vp,0.0f,0.335f,0.69f,0.075f,0.004f,header);
         DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.315f,0.0046f,text);
 
@@ -1037,7 +1051,10 @@ private:
         DrawPanelRect(vp,0.0f,-0.25f,0.66f,0.09f,0.004f,overBrowser?hover:row);
         DrawPanelText(vp,"BROWSER",-0.29f,-0.265f,0.0048f,text);
 
-        DrawPanelText(vp,"LINKS PALM PINCH = MENUE",-0.245f,-0.415f,0.0032f,
+        DrawPanelRect(vp,0.0f,-0.36f,0.66f,0.09f,0.004f,overAndroidApps?hover:row);
+        DrawPanelText(vp,"ANDROID APPS",-0.29f,-0.375f,0.0045f,text);
+
+        DrawPanelText(vp,"LINKS PALM PINCH = MENUE",-0.245f,-0.49f,0.0032f,
                       {0.62f,0.73f,0.82f,1.0f});
         if (pointerVisible_)
             DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,

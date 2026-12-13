@@ -9,7 +9,7 @@ OpenXR and OpenGL ES.
 - OpenXR stereo rendering and Meta Quest passthrough.
 - 3D test cube when no user model is present; no blue floor reference grid.
 - Optional left/right hand-joint tracking with configurable orange joint markers.
-- In-world hand-tracked settings panel (left-hand hold-pinch to open/close; right-hand point and pinch to toggle markers).
+- In-world hand-tracked settings panel (left-hand Meta app-menu palm-pinch signal to open/close; right-hand point and pinch for in-app controls).
 - Native glTF 2.0 / GLB importer for Blender exports.
 - Skeletal vertex skinning (JOINTS_0 / WEIGHTS_0) and named animation clips.
 - Automatic default Idle/Stand animation selection and looping.
@@ -49,14 +49,45 @@ remain beside their original model-relative paths.
 ## In-app hand-tracked settings menu
 
 The MR view opens with a small settings panel in front of the user. It can be
-shown or hidden by holding a pinch with the **left hand** for about 0.7 seconds.
-With the panel open, point the **right index fingertip** at the Handpunkte row
-and pinch to toggle the orange hand-joint markers. The marker preference is
-stored in the app's private internal storage and survives restarts.
+shown or hidden using Meta's left-hand app-menu palm-pinch signal
+(`XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB`). The right-hand system-menu gesture
+is kept separate from app interaction. With the panel open, point the **right
+index fingertip** at a row and pinch to select it. The menu provides Handpunkte,
+KI-Modell, Modellordner, Server-IP/Port, Browser and Android-App launcher actions.
+The marker preference is stored in the app's private internal storage and
+survives restarts.
 
-The blue floor reference grid is no longer rendered. The Quest system Guardian
-is not disabled or bypassed by this app; its safety boundary remains controlled
-by Horizon OS and the headset settings.
+## Android windows and AI actions
+
+The settings menu and startup screen provide an Android-app launcher. It lists
+apps that expose a normal Android launcher entry, and asks Horizon OS to open
+the selected activity as an adjacent window. The Android manifest declares
+only the launcher-intent query; it does not request broad visibility of every
+installed package. Whether a separate window is shown and where it appears is
+controlled by Horizon OS.
+
+The integrated WebView browser can be controlled by the local AI in both the
+manual text chat and the voice assistant. Supported actions include navigation,
+back/forward, reload, scrolling, opening visible links, entering text in
+ordinary non-password fields, and closing the browser panel. Forms are never
+submitted automatically. Opening an external browser or another Android app
+requires user confirmation.
+
+The AI can launch an installed Android app, but launching it does not grant
+access to that app's UI. The current native OpenXR renderer does not yet create
+true scene-space Android panels: windows are not anchored to the 3D model's
+hand, and the AI cannot reposition or resize OS-managed Android windows. Those
+capabilities need a separate spatial-panel implementation and headset testing.
+
+
+The blue floor reference grid is no longer rendered. This additive change does
+not alter the existing boundary-visibility implementation: the current native
+renderer contains a conditional `XR_META_boundary_visibility` request while
+passthrough is active, and Horizon OS/runtime policy determines whether that
+request is accepted. The optional `BOUNDARYLESS_APP` manifest feature remains
+declared with `required="false"`. This behavior has not been verified on a
+physical headset. Keep the play area clear and do not rely on passthrough alone
+as a replacement for room-safety precautions.
 
 ## Connect a skin to a local AI
 
