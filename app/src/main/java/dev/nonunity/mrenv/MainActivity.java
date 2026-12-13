@@ -83,15 +83,18 @@ public final class MainActivity extends NativeActivity {
     public void onNativeMenuAction(int action) {
         runOnUiThread(() -> {
             if (action == 1) {
-                showModelSelectorDialog();
+                SettingsPanelActivity.open(this, "models");
             } else if (action == 2) {
                 pickModelFolder();
             } else if (action == 3) {
-                showServerAddressDialog();
+                SettingsPanelActivity.open(this, "server");
             } else if (action == 4) {
                 BrowserPanelActivity.open(this, "");
             } else if (action == 5) {
-                showAndroidAppLauncher();
+                SettingsPanelActivity.open(this, "apps");
+            } else {
+                Toast.makeText(this, "Unbekannte Menüaktion: " + action,
+                    Toast.LENGTH_SHORT).show();
             }
         });
     }

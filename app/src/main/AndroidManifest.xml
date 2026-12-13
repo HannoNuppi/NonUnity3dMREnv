@@ -42,6 +42,25 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".SettingsPanelActivity"
+            android:exported="false"
+            android:label="Einstellungen"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultWidth="1050dp"
+                android:defaultHeight="760dp"
+                android:minWidth="640dp"
+                android:minHeight="440dp" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="com.oculus.intent.category.2D" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name=".BrowserPanelActivity"
             android:exported="false"
             android:label="KI-Browser"

@@ -834,7 +834,7 @@ private:
         }
         UpdateMenuInteraction(leftMenuPressed || leftPalmPinchFallback,
                               rightMenuPressed,rightPinch,
-                              rightPointerValid,rightIndexTip);
+                              rightPointerValid,rightIndexTip,time);
         const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
         model_.SetGesture(activeGesture);
         state<<"],\"active_gesture\":\"" << activeGesture << "\"}";
@@ -899,16 +899,41 @@ private:
 
     void UpdateMenuInteraction(bool leftMenuPressed,bool rightMenuPressed,
                                bool rightPinch,bool rightPointerValid,
-                               const XrVector3f& rightIndexTip) {
+                               const XrVector3f& rightIndexTip,XrTime time) {
         const bool previousSettingsOpen=settingsOpen_;
 
-        // The non-dominant left palm-pinch toggles the app menu. The right-hand
-        // MENU_PRESSED bit is observed only to suspend app pointer interaction.
-        if (leftMenuPressed && !previousLeftMenuPressed_) {
-            settingsOpen_=!settingsOpen_;
-            pointerVisible_=false;
+        // Hand-tracking aim flags can flicker for a few frames. Require a stable
+        // press and a stable release before the gesture can toggle the menu again.
+        constexpr XrTime kMenuPressDebounce=120000000LL;
+        constexpr XrTime kMenuReleaseDebounce=220000000LL;
+        constexpr XrTime kMenuToggleCooldown=550000000LL;
+        if (leftMenuPressed) {
+            leftMenuReleaseSince_=0;
+            if (!leftMenuCandidateActive_) {
+                leftMenuCandidateActive_=true;
+                leftMenuCandidateSince_=time;
+            }
+            const bool stablePress=time>=leftMenuCandidateSince_ &&
+                time-leftMenuCandidateSince_>=kMenuPressDebounce;
+            const bool cooldownElapsed=lastMenuToggleTime_==0 ||
+                (time>=lastMenuToggleTime_ &&
+                 time-lastMenuToggleTime_>=kMenuToggleCooldown);
+            if (leftMenuArmed_ && stablePress && cooldownElapsed) {
+                settingsOpen_=!settingsOpen_;
+                leftMenuArmed_=false;
+                lastMenuToggleTime_=time;
+                pointerVisible_=false;
+                LOGI("Settings menu toggled: %s",settingsOpen_?"open":"closed");
+            }
+        } else {
+            leftMenuCandidateActive_=false;
+            leftMenuCandidateSince_=0;
+            if (leftMenuReleaseSince_==0) leftMenuReleaseSince_=time;
+            if (time>=leftMenuReleaseSince_ &&
+                time-leftMenuReleaseSince_>=kMenuReleaseDebounce) {
+                leftMenuArmed_=true;
+            }
         }
-        previousLeftMenuPressed_=leftMenuPressed;
 
         pointerVisible_=false;
         // The right-hand palm-pinch belongs to Horizon OS system navigation.
@@ -938,7 +963,11 @@ private:
             else if (pointerLocal_.y>=-0.405f && pointerLocal_.y<=-0.315f) selectedAction=5;
         }
         if (settingsOpen_ && !rightMenuPressed && rightPinch &&
-            !previousRightPinch_ && selectedAction>=0) {
+            !previousRightPinch_ && selectedAction>=0 &&
+            (lastMenuActionTime_==0 ||
+             (time>=lastMenuActionTime_ && time-lastMenuActionTime_>=350000000LL))) {
+            lastMenuActionTime_=time;
+            LOGI("Settings menu action selected: %d",selectedAction);
             if (selectedAction==0) {
                 showHandPoints_=!showHandPoints_;
                 SaveSettings();
@@ -1171,7 +1200,10 @@ private:
     std::vector<float> points_;
     bool showHandPoints_{true};
     bool settingsOpen_{false};
-    bool previousLeftMenuPressed_{false},previousRightPinch_{false};
+    bool leftMenuCandidateActive_{false},leftMenuArmed_{true};
+    bool previousRightPinch_{false};
+    XrTime leftMenuCandidateSince_{0},leftMenuReleaseSince_{0};
+    XrTime lastMenuToggleTime_{0},lastMenuActionTime_{0};
     bool pointerVisible_{false};
     XrVector3f panelPosition_{};
     XrQuaternionf panelOrientation_{0,0,0,1};
