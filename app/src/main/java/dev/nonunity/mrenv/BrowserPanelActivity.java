@@ -325,6 +325,9 @@ public final class BrowserPanelActivity extends Activity {
                 webView.evaluateJavascript(script, null);
                 break;
             }
+            case "close":
+                finish();
+                break;
             case "click_link": {
                 if (value.isEmpty() || value.length() > 160) return;
                 String script = "(function(t){" +
