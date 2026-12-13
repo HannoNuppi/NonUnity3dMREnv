@@ -890,8 +890,8 @@ private:
                                const XrVector3f& rightIndexTip) {
         const bool previousSettingsOpen=settingsOpen_;
 
-        // The non-dominant left palm-pinch arrives through Meta's dedicated
-        // MENU_PRESSED aim-state bit. The right-hand system gesture is not read.
+        // The non-dominant left palm-pinch toggles the app menu. The right-hand
+        // MENU_PRESSED bit is observed only to suspend app pointer interaction.
         if (leftMenuPressed && !previousLeftMenuPressed_) {
             settingsOpen_=!settingsOpen_;
             pointerVisible_=false;
