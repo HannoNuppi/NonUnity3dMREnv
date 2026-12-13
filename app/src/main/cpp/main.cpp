@@ -864,6 +864,7 @@ private:
             case 'T': return {31,4,4,4,4,4,4};
             case 'U': return {17,17,17,17,17,17,14};
             case 'R': return {30,17,17,30,20,18,17};
+            case 'W': return {17,17,17,21,21,21,10};
             case '=': return {0,0,31,0,31,0,0};
             default: return {0,0,0,0,0,0,0};
         }
