@@ -264,8 +264,14 @@ public final class BrowserPanelActivity extends Activity {
             value -> {
                 try {
                     Object decoded = new JSONTokener(value).nextValue();
-                    if (!(decoded instanceof JSONObject)) return;
-                    JSONObject object = (JSONObject)decoded;
+                    JSONObject object;
+                    if (decoded instanceof JSONObject) {
+                        object = (JSONObject)decoded;
+                    } else if (decoded instanceof String) {
+                        object = new JSONObject((String)decoded);
+                    } else {
+                        return;
+                    }
                     String title = object.optString("title", "");
                     String text = object.optString("text", "");
                     String url = webView == null ? "" : webView.getUrl();
