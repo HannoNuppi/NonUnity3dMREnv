@@ -48,11 +48,14 @@ remain beside their original model-relative paths.
 
 ## In-app hand-tracked settings menu
 
-The MR view opens with a small settings panel in front of the user. It can be
-shown or hidden by holding a pinch with the **left hand** for about 0.7 seconds.
-With the panel open, point the **right index fingertip** at the Handpunkte row
-and pinch to toggle the orange hand-joint markers. The marker preference is
-stored in the app's private internal storage and survives restarts.
+The MR view opens with a small settings panel in front of the user. On Quest
+runtimes that expose `XR_FB_hand_tracking_aim`, the panel can be shown or hidden
+with the system's **non-dominant-hand palm menu gesture** (the menu icon gesture).
+The dominant-hand gesture remains reserved for the Horizon OS universal menu.
+With the panel open, point the **right index fingertip** at a row and pinch to
+activate it. The Handpunkte row toggles the orange hand-joint markers. The
+marker preference is stored in the app's private internal storage and survives
+restarts.
 
 The blue floor reference grid is no longer rendered. The Quest system Guardian
 is not disabled or bypassed by this app; its safety boundary remains controlled
