@@ -835,6 +835,10 @@ public final class MainActivity extends NativeActivity {
                 chatHistory.add(new JSONObject()
                     .put("role", "system")
                     .put("content", "Du spielst die Figur '" + name + "' in einer Mixed-Reality-Umgebung. " + persona +
+                        "\n\nStartbare Android-Apps auf dem Headset (nur diese Namen verwenden): " +
+                        getLaunchableAppNamesForPrompt() +
+                        ". Apps nur auf ausdrückliche Bitte öffnen; der Nutzer muss den Start bestätigen. " +
+                        "Fremde App-Oberflächen kannst du nicht fernsteuern. " +
                         "\n\nDu kannst den integrierten Browser über genau eine Anweisung pro Antwort bedienen. " +
                         "Gib dafür exakt diesen Block aus: [[BROWSER_ACTION]]{\"action\":\"open\",\"url\":\"https://example.com\"}[[/BROWSER_ACTION]]. " +
                         "Erlaubte Aktionen: open (url), open_external (url), back, forward, reload, scroll (value up/down), " +
