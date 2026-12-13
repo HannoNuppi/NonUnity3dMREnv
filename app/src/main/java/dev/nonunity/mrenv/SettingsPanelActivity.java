@@ -377,7 +377,13 @@ public final class SettingsPanelActivity extends Activity {
                     new AlertDialog.Builder(this)
                         .setTitle("KI-Modell auswählen")
                         .setSingleChoiceItems(choices, selectedIndex, (dialog, which) -> {
-                            modelField.setText(choices[which]);
+                            String selectedModel = choices[which];
+                            modelField.setText(selectedModel);
+                            prefs().edit()
+                                .putString(profilePrefix() + "model", selectedModel)
+                                .apply();
+                            Toast.makeText(this, "KI-Modell gespeichert: " + selectedModel,
+                                Toast.LENGTH_SHORT).show();
                             dialog.dismiss();
                         })
                         .setNegativeButton("Schließen", null)
