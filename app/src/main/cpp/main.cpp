@@ -304,8 +304,10 @@ private:
         };
         hasPassthrough_=HasExt(exts,XR_FB_PASSTHROUGH_EXTENSION_NAME);
         hasHands_=HasExt(exts,XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        hasHandAim_=hasHands_ && HasExt(exts,XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
         if (hasPassthrough_) enabled.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
         if (hasHands_) enabled.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        if (hasHandAim_) enabled.push_back(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
 
         XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
         androidInfo.applicationVM=app_->activity->vm;
@@ -679,7 +681,7 @@ private:
         state << std::fixed << std::setprecision(3) << "{\"hands\":[";
         bool firstHand=true;
         std::string leftGesture="neutral",rightGesture="neutral";
-        bool leftPinch=false,rightPinch=false,rightPointerValid=false;
+        bool leftMenuPressed=false,rightPinch=false,rightPointerValid=false;
         XrVector3f rightIndexTip{};
         if (locateHand_) {
             const std::array<const char*,2> names{"left","right"};
@@ -689,11 +691,16 @@ private:
                 std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT> joints{};
                 XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
                 li.baseSpace=space_; li.time=time;
+                XrHandTrackingAimStateFB aimState{XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
                 XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+                locations.next=hasHandAim_?&aimState:nullptr;
                 locations.jointCount=XR_HAND_JOINT_COUNT_EXT;
                 locations.jointLocations=joints.data();
                 XrResult r=locateHand_(tracker,&li,&locations);
                 if (XR_FAILED(r) || locations.isActive!=XR_TRUE) continue;
+                if (side==0 && hasHandAim_) {
+                    leftMenuPressed=(aimState.status&XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB)!=0;
+                }
                 for (const auto& joint:joints) {
                     if (joint.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)
                         points_.insert(points_.end(),{joint.pose.position.x,joint.pose.position.y,joint.pose.position.z});
@@ -706,9 +713,7 @@ private:
                 const float dy=thumb.pose.position.y-index.pose.position.y;
                 const float dz=thumb.pose.position.z-index.pose.position.z;
                 const bool pinch=valid && (dx*dx+dy*dy+dz*dz)<0.0016f;
-                if (side==0) {
-                    leftPinch=pinch;
-                } else {
+                if (side==1) {
                     rightPinch=pinch;
                     rightPointerValid=(index.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)!=0;
                     if (rightPointerValid) rightIndexTip=index.pose.position;
@@ -729,7 +734,7 @@ private:
                 state<<"]}";
             }
         }
-        UpdateMenuInteraction(time,leftPinch,rightPinch,rightPointerValid,rightIndexTip);
+        UpdateMenuInteraction(leftMenuPressed,rightPinch,rightPointerValid,rightIndexTip);
         const std::string activeGesture=rightGesture!="neutral"?rightGesture:leftGesture;
         model_.SetGesture(activeGesture);
         state<<"],\"active_gesture\":\"" << activeGesture << "\"}";
@@ -792,23 +797,15 @@ private:
         if (attached) vm->DetachCurrentThread();
     }
 
-    void UpdateMenuInteraction(XrTime time,bool leftPinch,bool rightPinch,
+    void UpdateMenuInteraction(bool leftMenuPressed,bool rightPinch,
                                bool rightPointerValid,const XrVector3f& rightIndexTip) {
-        if (leftPinch) {
-            if (!leftPinchTracking_) {
-                leftPinchTracking_=true;
-                leftPinchStart_=time;
-            }
-            if (!leftMenuToggleLatched_ && time-leftPinchStart_>=700000000LL) {
-                settingsOpen_=!settingsOpen_;
-                leftMenuToggleLatched_=true;
-                pointerVisible_=false;
-            }
-        } else {
-            leftPinchTracking_=false;
-            leftMenuToggleLatched_=false;
-            leftPinchStart_=0;
+        // Meta routes the left non-dominant palm-pinch as the app-menu press.
+        // The right-hand system-menu gesture is deliberately never consumed here.
+        if (leftMenuPressed && !previousLeftMenuPressed_) {
+            settingsOpen_=!settingsOpen_;
+            pointerVisible_=false;
         }
+        previousLeftMenuPressed_=leftMenuPressed;
 
         pointerVisible_=false;
         if (settingsOpen_ && rightPointerValid) {
@@ -823,14 +820,16 @@ private:
             };
             pointerLocal_=RotateVector(inverse,delta);
             pointerVisible_=pointerLocal_.z>0.015f && pointerLocal_.z<0.40f &&
-                std::fabs(pointerLocal_.x)<0.36f && std::fabs(pointerLocal_.y)<0.30f;
+                std::fabs(pointerLocal_.x)<0.36f &&
+                pointerLocal_.y>-0.39f && pointerLocal_.y<0.39f;
         }
         int selectedAction=-1;
         if (pointerVisible_ && pointerLocal_.x>=-0.33f && pointerLocal_.x<=0.33f) {
-            if (pointerLocal_.y>=0.105f && pointerLocal_.y<=0.195f) selectedAction=0;
-            else if (pointerLocal_.y>=-0.005f && pointerLocal_.y<=0.085f) selectedAction=1;
-            else if (pointerLocal_.y>=-0.115f && pointerLocal_.y<=-0.025f) selectedAction=2;
-            else if (pointerLocal_.y>=-0.225f && pointerLocal_.y<=-0.135f) selectedAction=3;
+            if (pointerLocal_.y>=0.145f && pointerLocal_.y<=0.235f) selectedAction=0;
+            else if (pointerLocal_.y>=0.035f && pointerLocal_.y<=0.125f) selectedAction=1;
+            else if (pointerLocal_.y>=-0.075f && pointerLocal_.y<=0.015f) selectedAction=2;
+            else if (pointerLocal_.y>=-0.185f && pointerLocal_.y<=-0.095f) selectedAction=3;
+            else if (pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f) selectedAction=4;
         }
         if (settingsOpen_ && rightPinch && !previousRightPinch_ && selectedAction>=0) {
             if (selectedAction==0) {
@@ -920,32 +919,37 @@ private:
         const std::array<float,4> disabled{0.32f,0.34f,0.37f,1.0f};
         const std::array<float,4> text{0.92f,0.96f,1.0f,1.0f};
         const bool overHand=pointerVisible_ && pointerLocal_.x>=-0.33f &&
-            pointerLocal_.x<=0.33f && pointerLocal_.y>=0.105f && pointerLocal_.y<=0.195f;
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=0.145f && pointerLocal_.y<=0.235f;
         const bool overModel=pointerVisible_ && pointerLocal_.x>=-0.33f &&
-            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.005f && pointerLocal_.y<=0.085f;
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=0.035f && pointerLocal_.y<=0.125f;
         const bool overFolder=pointerVisible_ && pointerLocal_.x>=-0.33f &&
-            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.115f && pointerLocal_.y<=-0.025f;
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.075f && pointerLocal_.y<=0.015f;
         const bool overServer=pointerVisible_ && pointerLocal_.x>=-0.33f &&
-            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.225f && pointerLocal_.y<=-0.135f;
-        DrawPanelRect(vp,0.0f,-0.025f,0.72f,0.70f,0.0f,background);
-        DrawPanelRect(vp,0.0f,0.275f,0.69f,0.075f,0.004f,header);
-        DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.255f,0.0046f,text);
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.185f && pointerLocal_.y<=-0.095f;
+        const bool overBrowser=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.295f && pointerLocal_.y<=-0.205f;
+        DrawPanelRect(vp,0.0f,-0.045f,0.72f,0.88f,0.0f,background);
+        DrawPanelRect(vp,0.0f,0.335f,0.69f,0.075f,0.004f,header);
+        DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.315f,0.0046f,text);
 
-        DrawPanelRect(vp,0.0f,0.15f,0.66f,0.09f,0.004f,overHand?hover:row);
-        DrawPanelRect(vp,0.245f,0.15f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
-        DrawPanelText(vp,"HANDPUNKTE",-0.29f,0.135f,0.0048f,text);
-        DrawPanelText(vp,showHandPoints_?"AN":"AUS",0.216f,0.135f,0.0040f,text);
+        DrawPanelRect(vp,0.0f,0.19f,0.66f,0.09f,0.004f,overHand?hover:row);
+        DrawPanelRect(vp,0.245f,0.19f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
+        DrawPanelText(vp,"HANDPUNKTE",-0.29f,0.175f,0.0048f,text);
+        DrawPanelText(vp,showHandPoints_?"AN":"AUS",0.216f,0.175f,0.0040f,text);
 
-        DrawPanelRect(vp,0.0f,0.04f,0.66f,0.09f,0.004f,overModel?hover:row);
-        DrawPanelText(vp,"KI MODELL",-0.29f,0.025f,0.0048f,text);
+        DrawPanelRect(vp,0.0f,0.08f,0.66f,0.09f,0.004f,overModel?hover:row);
+        DrawPanelText(vp,"KI MODELL",-0.29f,0.065f,0.0048f,text);
 
-        DrawPanelRect(vp,0.0f,-0.07f,0.66f,0.09f,0.004f,overFolder?hover:row);
-        DrawPanelText(vp,"ORDNER",-0.29f,-0.085f,0.0048f,text);
+        DrawPanelRect(vp,0.0f,-0.03f,0.66f,0.09f,0.004f,overFolder?hover:row);
+        DrawPanelText(vp,"ORDNER",-0.29f,-0.045f,0.0048f,text);
 
-        DrawPanelRect(vp,0.0f,-0.18f,0.66f,0.09f,0.004f,overServer?hover:row);
-        DrawPanelText(vp,"IP PORT",-0.29f,-0.195f,0.0048f,text);
+        DrawPanelRect(vp,0.0f,-0.14f,0.66f,0.09f,0.004f,overServer?hover:row);
+        DrawPanelText(vp,"IP PORT",-0.29f,-0.155f,0.0048f,text);
 
-        DrawPanelText(vp,"PINCH LINKS = MENUE",-0.245f,-0.315f,0.0032f,
+        DrawPanelRect(vp,0.0f,-0.25f,0.66f,0.09f,0.004f,overBrowser?hover:row);
+        DrawPanelText(vp,"BROWSER",-0.29f,-0.265f,0.0048f,text);
+
+        DrawPanelText(vp,"LINKS PALM PINCH = MENUE",-0.245f,-0.415f,0.0032f,
                       {0.62f,0.73f,0.82f,1.0f});
         if (pointerVisible_)
             DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,
@@ -1037,16 +1041,15 @@ private:
     EGLSurface surface_{EGL_NO_SURFACE}; EGLContext context_{EGL_NO_CONTEXT};
     XrInstance instance_{XR_NULL_HANDLE}; XrSystemId system_{XR_NULL_SYSTEM_ID};
     XrSession session_{XR_NULL_HANDLE}; XrSpace space_{XR_NULL_HANDLE};
-    bool running_{false},hasPassthrough_{false},hasHands_{false};
+    bool running_{false},hasPassthrough_{false},hasHands_{false},hasHandAim_{false};
     std::array<EyeSwapchain,kEyes> swaps_{};
     GLuint program_{0},cubeVbo_{0},handVbo_{0},uiQuadVbo_{0},uiTextVbo_{0};
     GLint mvpLoc_{-1},colorLoc_{-1};
     std::vector<float> points_;
     bool showHandPoints_{true};
     bool settingsOpen_{true};
-    bool leftPinchTracking_{false},leftMenuToggleLatched_{false},previousRightPinch_{false};
+    bool previousLeftMenuPressed_{false},previousRightPinch_{false};
     bool pointerVisible_{false};
-    XrTime leftPinchStart_{0};
     XrVector3f panelPosition_{};
     XrQuaternionf panelOrientation_{0,0,0,1};
     XrVector3f pointerLocal_{};
