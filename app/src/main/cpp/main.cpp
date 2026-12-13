@@ -760,6 +760,38 @@ private:
         output<<"show_hand_points "<<(showHandPoints_?1:0)<<"\n";
     }
 
+    void DispatchMenuAction(int action) {
+        if (!app_ || !app_->activity || !app_->activity->vm || !app_->activity->clazz) return;
+        JavaVM* vm=app_->activity->vm;
+        JNIEnv* env=nullptr;
+        bool attached=false;
+        const jint status=vm->GetEnv(reinterpret_cast<void**>(&env),JNI_VERSION_1_6);
+        if (status==JNI_EDETACHED) {
+            if (vm->AttachCurrentThread(&env,nullptr)!=JNI_OK) {
+                LOGE("Could not attach OpenXR thread to Java VM");
+                return;
+            }
+            attached=true;
+        } else if (status!=JNI_OK) {
+            LOGE("Could not get JNI environment");
+            return;
+        }
+
+        jobject activity=app_->activity->clazz;
+        jclass activityClass=env->GetObjectClass(activity);
+        jmethodID callback=activityClass
+            ? env->GetMethodID(activityClass,"onNativeMenuAction","(I)V")
+            : nullptr;
+        if (callback) env->CallVoidMethod(activity,callback,static_cast<jint>(action));
+        if (env->ExceptionCheck()) {
+            LOGE("Exception while dispatching native settings action");
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        if (activityClass) env->DeleteLocalRef(activityClass);
+        if (attached) vm->DetachCurrentThread();
+    }
+
     void UpdateMenuInteraction(XrTime time,bool leftPinch,bool rightPinch,
                                bool rightPointerValid,const XrVector3f& rightIndexTip) {
         if (leftPinch) {
@@ -791,14 +823,23 @@ private:
             };
             pointerLocal_=RotateVector(inverse,delta);
             pointerVisible_=pointerLocal_.z>0.015f && pointerLocal_.z<0.40f &&
-                std::fabs(pointerLocal_.x)<0.36f && std::fabs(pointerLocal_.y)<0.21f;
+                std::fabs(pointerLocal_.x)<0.36f && std::fabs(pointerLocal_.y)<0.30f;
         }
-        const bool overToggle=pointerVisible_ &&
-            pointerLocal_.x>=-0.31f && pointerLocal_.x<=0.31f &&
-            pointerLocal_.y>=-0.055f && pointerLocal_.y<=0.045f;
-        if (settingsOpen_ && rightPinch && !previousRightPinch_ && overToggle) {
-            showHandPoints_=!showHandPoints_;
-            SaveSettings();
+        int selectedAction=-1;
+        if (pointerVisible_ && pointerLocal_.x>=-0.33f && pointerLocal_.x<=0.33f) {
+            if (pointerLocal_.y>=0.105f && pointerLocal_.y<=0.195f) selectedAction=0;
+            else if (pointerLocal_.y>=-0.005f && pointerLocal_.y<=0.085f) selectedAction=1;
+            else if (pointerLocal_.y>=-0.115f && pointerLocal_.y<=-0.025f) selectedAction=2;
+            else if (pointerLocal_.y>=-0.225f && pointerLocal_.y<=-0.135f) selectedAction=3;
+        }
+        if (settingsOpen_ && rightPinch && !previousRightPinch_ && selectedAction>=0) {
+            if (selectedAction==0) {
+                showHandPoints_=!showHandPoints_;
+                SaveSettings();
+            } else {
+                settingsOpen_=false;
+                DispatchMenuAction(selectedAction);
+            }
         }
         previousRightPinch_=rightPinch;
     }
@@ -871,24 +912,40 @@ private:
 
     void DrawSettingsMenu(const Mat4& vp) {
         if (!settingsOpen_) return;
-        const std::array<float,4> background{0.018f,0.030f,0.050f,0.92f};
+        const std::array<float,4> background{0.018f,0.030f,0.050f,0.94f};
         const std::array<float,4> header{0.035f,0.20f,0.29f,0.98f};
         const std::array<float,4> row{0.075f,0.095f,0.12f,0.98f};
         const std::array<float,4> hover{0.12f,0.18f,0.22f,0.98f};
         const std::array<float,4> enabled{0.08f,0.48f,0.25f,1.0f};
         const std::array<float,4> disabled{0.32f,0.34f,0.37f,1.0f};
         const std::array<float,4> text{0.92f,0.96f,1.0f,1.0f};
-        const bool overToggle=pointerVisible_ &&
-            pointerLocal_.x>=-0.31f && pointerLocal_.x<=0.31f &&
-            pointerLocal_.y>=-0.055f && pointerLocal_.y<=0.045f;
-        DrawPanelRect(vp,0.0f,0.0f,0.72f,0.40f,0.0f,background);
-        DrawPanelRect(vp,0.0f,0.135f,0.69f,0.075f,0.004f,header);
-        DrawPanelRect(vp,0.0f,-0.005f,0.66f,0.095f,0.004f,overToggle?hover:row);
-        DrawPanelRect(vp,0.245f,-0.005f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
-        DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.115f,0.0046f,text);
-        DrawPanelText(vp,"HANDPUNKTE",-0.29f,-0.020f,0.0048f,text);
-        DrawPanelText(vp,showHandPoints_?"AN":"AUS",0.216f,-0.020f,0.0040f,text);
-        DrawPanelText(vp,"LINKS PINCH = MENUE",-0.245f,-0.155f,0.0032f,
+        const bool overHand=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=0.105f && pointerLocal_.y<=0.195f;
+        const bool overModel=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.005f && pointerLocal_.y<=0.085f;
+        const bool overFolder=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.115f && pointerLocal_.y<=-0.025f;
+        const bool overServer=pointerVisible_ && pointerLocal_.x>=-0.33f &&
+            pointerLocal_.x<=0.33f && pointerLocal_.y>=-0.225f && pointerLocal_.y<=-0.135f;
+        DrawPanelRect(vp,0.0f,-0.025f,0.72f,0.70f,0.0f,background);
+        DrawPanelRect(vp,0.0f,0.275f,0.69f,0.075f,0.004f,header);
+        DrawPanelText(vp,"EINSTELLUNGEN",-0.29f,0.255f,0.0046f,text);
+
+        DrawPanelRect(vp,0.0f,0.15f,0.66f,0.09f,0.004f,overHand?hover:row);
+        DrawPanelRect(vp,0.245f,0.15f,0.105f,0.060f,0.010f,showHandPoints_?enabled:disabled);
+        DrawPanelText(vp,"HANDPUNKTE",-0.29f,0.135f,0.0048f,text);
+        DrawPanelText(vp,showHandPoints_?"AN":"AUS",0.216f,0.135f,0.0040f,text);
+
+        DrawPanelRect(vp,0.0f,0.04f,0.66f,0.09f,0.004f,overModel?hover:row);
+        DrawPanelText(vp,"KI MODELL",-0.29f,0.025f,0.0048f,text);
+
+        DrawPanelRect(vp,0.0f,-0.07f,0.66f,0.09f,0.004f,overFolder?hover:row);
+        DrawPanelText(vp,"ORDNER",-0.29f,-0.085f,0.0048f,text);
+
+        DrawPanelRect(vp,0.0f,-0.18f,0.66f,0.09f,0.004f,overServer?hover:row);
+        DrawPanelText(vp,"IP PORT",-0.29f,-0.195f,0.0048f,text);
+
+        DrawPanelText(vp,"PINCH LINKS = MENUE",-0.245f,-0.315f,0.0032f,
                       {0.62f,0.73f,0.82f,1.0f});
         if (pointerVisible_)
             DrawPanelRect(vp,pointerLocal_.x,pointerLocal_.y,0.014f,0.014f,0.021f,
