@@ -287,10 +287,9 @@ private:
             session_==XR_NULL_HANDLE || !running_ || !sessionFocused_) {
             return;
         }
-        const XrBoundaryVisibilityMETA target=
-            (passthroughActive_ && !settingsOpen_)
-                ? XR_BOUNDARY_VISIBILITY_SUPPRESSED_META
-                : XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+        // Keep the OS Guardian visible. The optional manifest feature flag
+        // does not activate boundary suppression, and this app does not request it.
+        const XrBoundaryVisibilityMETA target=XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
 
         if (target==desiredBoundaryVisibility_) return;
 
