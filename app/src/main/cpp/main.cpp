@@ -287,9 +287,10 @@ private:
             session_==XR_NULL_HANDLE || !running_ || !sessionFocused_) {
             return;
         }
-        // Keep the OS Guardian visible. The optional manifest feature flag
-        // does not activate boundary suppression, and this app does not request it.
-        const XrBoundaryVisibilityMETA target=XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
+        const XrBoundaryVisibilityMETA target=
+            (passthroughActive_ && !settingsOpen_)
+                ? XR_BOUNDARY_VISIBILITY_SUPPRESSED_META
+                : XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META;
 
         if (target==desiredBoundaryVisibility_) return;
 
@@ -1140,7 +1141,7 @@ private:
     GLint mvpLoc_{-1},colorLoc_{-1};
     std::vector<float> points_;
     bool showHandPoints_{true};
-    bool settingsOpen_{true};
+    bool settingsOpen_{false};
     bool previousLeftMenuPressed_{false},previousRightPinch_{false};
     bool pointerVisible_{false};
     XrVector3f panelPosition_{};
